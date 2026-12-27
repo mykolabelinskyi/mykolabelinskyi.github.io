@@ -18,7 +18,27 @@ input,select{font:inherit;background:#0d1420;color:#e8eef7;border:1px solid #3a4
 #main{display:flex;height:calc(100dvh - 49px)}
 #mapWrap{flex:1;position:relative;background:linear-gradient(180deg,#16324f 0%,#122a44 45%,#0d2036 100%);overflow:hidden;touch-action:none}
 #map text{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
-#map{width:100%;height:100%;display:block}
+#map{width:100%;height:100%;display:block;--u:10}
+/* v3.3.2: экранные размеры карты — одной CSS-переменной --u (1/scale),
+   а не тысячами setAttribute на каждый кадр зума */
+#mapG path{stroke-width:0.75px;vector-effect:non-scaling-stroke}
+#mapG path.sel{stroke-width:1.8px}
+#shelfG path{stroke-width:5.5px;vector-effect:non-scaling-stroke}
+#settleG circle{stroke-width:0.85px;vector-effect:non-scaling-stroke}
+#settleG circle.sel{stroke-width:1.6px}
+#settleG circle.d0{r:calc(var(--u)*1.6px)}
+#settleG circle.d1{r:calc(var(--u)*2.1px)}
+#settleG circle.d2{r:calc(var(--u)*2.7px)}
+#settleG circle.d3{r:calc(var(--u)*3.6px)}
+#labelG text{stroke-width:calc(var(--u)*2.6px)}
+#labelG text.l0{font-size:calc(var(--u)*10px)}
+#labelG text.l1{font-size:calc(var(--u)*10.5px)}
+#labelG text.l2{font-size:calc(var(--u)*11.5px)}
+#labelG text.l3{font-size:calc(var(--u)*12.5px)}
+#islandG ellipse{stroke-width:1.1px;vector-effect:non-scaling-stroke}
+/* быстрый режим: без свечения шельфа и градиента моря (фон mapWrap остаётся) */
+body.mfPerf #shelfG,body.mfPerf #seaRect{display:none}
+body.mfPerf #map.mfZooming #labelG{visibility:hidden}
 #waveCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #side{width:330px;background:#141e2d;border-left:1px solid #2c3c56;overflow-y:auto;padding:10px;font-size:14px}
 #side h3{margin:10px 0 6px;font-size:15px;color:#f0c040}
@@ -121,7 +141,7 @@ select{max-width:100%}#panelBody h3{color:#f0c040;margin:14px 0 6px}#panelBody .
     </linearGradient>
     <clipPath id="landClip"></clipPath>
    </defs>
-   <rect id="seaRect" x="-2000" y="-2000" width="12000" height="9000" fill="url(#seaGrad)"/>
+   <rect id="seaRect" x="-2000" y="-2000" width="12000" height="9000" fill="url(#seaGrad)" style="display:none"/>
    <g id="shelfG" fill="none" stroke="rgba(126,186,228,.30)" stroke-linejoin="round"></g>
    <g id="mapG" stroke-linejoin="round"></g>
    <g id="islandG"></g>
@@ -271,8 +291,27 @@ const TYPE_ICON=['🏡','🏘️','🏙️','⭐'];
 const key2=(a,b)=>a<b?a+'_'+b:b+'_'+a;
 function hashStr(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 function mulberry(seed){let a=seed>>>0;return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
-function shade(hex,amt){const n=parseInt(hex.slice(1),16);let r=(n>>16)+amt,g=((n>>8)&255)+amt,b=(n&255)+amt;
- r=clamp(r,0,255);g=clamp(g,0,255);b=clamp(b,0,255);return '#'+((r<<16)|(g<<8)|b).toString(16).padStart(6,'0')}
+const _shadeCache=new Map();
+function shade(hex,amt){const key=hex+'|'+amt;let out=_shadeCache.get(key);
+ if(out)return out;
+ const n=parseInt(hex.slice(1),16);let r=(n>>16)+amt,g=((n>>8)&255)+amt,b=(n&255)+amt;
+ r=clamp(r,0,255);g=clamp(g,0,255);b=clamp(b,0,255);
+ out='#'+((r<<16)|(g<<8)|b).toString(16).padStart(6,'0');
+ if(_shadeCache.size>4000)_shadeCache.clear();
+ _shadeCache.set(key,out);return out}
+/* ===== v3.3.2: быстрый режим (авто/вкл/выкл) ===== */
+let perfMode='auto',perfAutoSlow=false;
+try{perfMode=localStorage.getItem('mf_perf')||'auto'}catch(e){}
+if(!['auto','on','off'].includes(perfMode))perfMode='auto';
+try{ /* слабое железо видно сразу, ещё до замеров кадров */
+ const hc=navigator.hardwareConcurrency||8,dm=navigator.deviceMemory||8;
+ if(hc<=4||dm<=3)perfAutoSlow=true;
+}catch(e){}
+function perfOn(){return perfMode==='on'||(perfMode==='auto'&&perfAutoSlow)}
+function applyPerfClass(){try{document.body.classList.toggle('mfPerf',perfOn())}catch(e){}}
+function setPerfMode(m){perfMode=m;try{localStorage.setItem('mf_perf',m)}catch(e){}
+ applyPerfClass();if(typeof applyView==='function')applyView(true)}
+if(typeof document!=='undefined')document.addEventListener('DOMContentLoaded',applyPerfClass);
 let AC=null;
 function beep(f,d,type,v){if(typeof sfxMuted!=='undefined'&&sfxMuted)return;try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();
  const o=AC.createOscillator(),g=AC.createGain();o.type=type||'square';o.frequency.value=f;
@@ -280,6 +319,7 @@ function beep(f,d,type,v){if(typeof sfxMuted!=='undefined'&&sfxMuted)return;try{
  o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+(d||0.12));}catch(e){}}
 
 /* ===== состояние ===== */
+let _relBase=null,_relBaseKey='';
 let mode='solo';               // solo | hotseat | online
 let humans=[];                 // [{name,country}] люди
 let curHuman=0;                // чей ход (hotseat/online: индекс в humans для этого устройства в online = свой)
@@ -297,12 +337,81 @@ const atWar=(a,b)=>wars.has(key2(a,b));
 const allied=(a,b)=>allies.has(key2(a,b));
 const hasTrade=(a,b)=>trades.has(key2(a,b));
 function log(t,imp){logs.unshift({turn,t,imp:!!imp});if(logs.length>90)logs.pop();renderLog()}
-function renderLog(){$('logBox').innerHTML=logs.slice(0,16).map(l=>
- `<div class="${l.imp?'imp':''}"><span class="small">Ход ${l.turn}.</span> ${l.t}</div>`).join('')}
+/* v3.3.2: журнал перерисовывается раз в кадр, а не на каждую строку ИИ */
+let _logRaf=0;
+function renderLog(){
+ if(_logRaf)return;
+ _logRaf=requestAnimationFrame(()=>{_logRaf=0;
+  $('logBox').innerHTML=logs.slice(0,16).map(l=>
+   `<div class="${l.imp?'imp':''}"><span class="small">Ход ${l.turn}.</span> ${l.t}</div>`).join('')});
+}
 function hint(t){const h=$('hint');if(!t){h.style.display='none';return}h.textContent=t;h.style.display='block';
  clearTimeout(hint._t);hint._t=setTimeout(()=>h.style.display='none',4200)}
-const countrySettlements=ci=>S.filter(s=>s.owner===ci);
-const countryArmy=ci=>S.reduce((a,s)=>a+(s.owner===ci?s.gar:0),0);
+/* v3.3.2: агрегаты по странам одним проходом и кэш. Раньше каждый вызов
+   countrySettlements/countryArmy/countryIncome сканировал все 3395 пунктов,
+   а ИИ и экономика зовут их для каждой из 234 стран — отсюда секунды зависания.
+   Кэш живёт до paintMap()/смены хода/250 мс: внутри синхронного хода ИИ
+   владельцы почти не меняются (захваты — после, в очереди волн). */
+let _agg=null,_aggAt=0,_aggDirty=true;
+function aggDirty(){_aggDirty=true}
+function agg(){
+ const now=performance.now();
+ if(_agg&&!_aggDirty&&_agg.turn===turn&&_agg.n===S.length&&_agg.c===C.length
+    &&now-_aggAt<250)return _agg;
+ const nc=Math.max(C.length,1);
+ const counts=new Int32Array(nc),army=new Float64Array(nc),caps=new Int32Array(nc);
+ const byOwner=Array.from({length:nc},()=>[]);
+ const incM=new Float64Array(nc),incF=new Float64Array(nc),
+       incS=new Float64Array(nc),incO=new Float64Array(nc);
+ for(let i=0;i<S.length;i++){const s=S[i],o=s.owner;
+  if(o<0||o>=nc)continue;
+  counts[o]++;army[o]+=s.gar;byOwner[o].push(i);
+  if(SETTLEMENTS[i]&&SETTLEMENTS[i][S_TYPE]===3)caps[o]++;
+  const b=s.build||{};
+  incM[o]+=(b.market||0)+(b.factory||0)*3+(b.university||0)*2;
+  incF[o]+=b.warehouse>0?1:0;
+  incS[o]+=(b.port>0?1:0)+(b.factory||0)*2;
+ }
+ for(let i=0;i<R.length;i++){const o=R[i].owner;
+  if(o<0||o>=nc)continue;
+  incM[o]+=REGIONS[i][R_INC];incF[o]+=REGIONS[i][R_FOOD];
+  incS[o]+=REGIONS[i][R_STEEL];incO[o]+=REGIONS[i][R_OIL];
+ }
+ for(let ci=0;ci<nc;ci++)incM[ci]+=Math.round(counts[ci]*0.35);
+ /* ресурсы регионов (золото/уран/…) — тоже одним проходом, для world3 */
+ let res=null;
+ if(typeof W_RESOURCES!=='undefined'&&mapMode==='world'){
+  res=Array.from({length:nc},()=>({gold:0,uranium:0,rare:0,diamond:0,coal:0,gas:0}));
+  for(let i=0;i<R.length;i++){const o=R[i].owner,r=W_RESOURCES[i];
+   if(!r||o<0||o>=nc)continue;const t=res[o];
+   t.gold+=r.gold||0;t.uranium+=r.uranium||0;t.rare+=r.rare||0;
+   t.diamond+=r.diamond||0;t.coal+=r.coal||0;t.gas+=r.gas||0;}
+ }
+ _agg={counts,army,caps,byOwner,incM,incF,incS,incO,res,
+       turn,n:S.length,c:C.length};
+ _aggAt=now;_aggDirty=false;
+ return _agg;
+}
+const _emptyArr=[];
+/* возвращает индексы пунктов страны (все вызовы используют только .length) */
+const countrySettlements=ci=>agg().byOwner[ci]||_emptyArr;
+const ownSettlements=countrySettlements;
+const countryArmy=ci=>agg().army[ci]||0;
+const countryCaps=ci=>agg().caps[ci]||0;
+/* враги страны: кэш по размеру wars, без split на каждую страну */
+let _enemiesCache=null,_enemiesKey='';
+function enemiesOf(ci){
+ const key=turn+'|'+wars.size;
+ if(!_enemiesCache||_enemiesKey!==key){
+  _enemiesCache=new Map();_enemiesKey=key;
+  for(const k of wars){const p=k.indexOf('_');
+   const a=+k.slice(0,p),b=+k.slice(p+1);
+   if(!_enemiesCache.has(a))_enemiesCache.set(a,[]);
+   if(!_enemiesCache.has(b))_enemiesCache.set(b,[]);
+   _enemiesCache.get(a).push(b);_enemiesCache.get(b).push(a);}
+ }
+ return _enemiesCache.get(ci)||_emptyArr;
+}
 const settleDist=(a,b)=>Math.hypot(SETTLEMENTS[a][S_X]-SETTLEMENTS[b][S_X],SETTLEMENTS[a][S_Y]-SETTLEMENTS[b][S_Y]);
 
 function initState(){
@@ -323,6 +432,7 @@ function initState(){
  for(const a of EU)for(const b of EU)if(a<b)rel[key2(byCode[a],byCode[b])]=45+Math.round(rng()*25);
  for(let a=0;a<C.length;a++)for(let b=a+1;b<C.length;b++)
    if(rel[key2(a,b)]===undefined)rel[key2(a,b)]=Math.round(rng()*30-12);
+ _relBase={...rel};_relBaseKey=mapMode+'|'+COUNTRIES.length;
  fleets=[];spyReady={};intelUntil={};nextFleetId=1;
  applyScenario();periodUnitNames();
  S.forEach((st,i)=>{st.homeOwner=st.owner;st.resist=0;st.assim=100});
@@ -330,13 +440,20 @@ function initState(){
  updateRegionOwners();
 }
 function updateRegionOwners(){
- for(let i=0;i<R.length;i++){
-   const counts={};
-   for(let j=0;j<S.length;j++)if(SETTLEMENTS[j][S_REG]===i)counts[S[j].owner]=(counts[S[j].owner]||0)+1;
-   let best=REGIONS[i][R_CTR],bn=-1;
-   for(const k in counts)if(counts[k]>bn){bn=counts[k];best=+k}
-   R[i].owner=best;
+ /* v3.3.2: один проход по пунктам вместо регионы×пункты (4 млн итераций) */
+ const perRegion=new Array(R.length);
+ for(let j=0;j<S.length;j++){
+  const ri=SETTLEMENTS[j][S_REG];
+  let m=perRegion[ri];if(!m)m=perRegion[ri]=new Map();
+  const o=S[j].owner;m.set(o,(m.get(o)||0)+1);
  }
+ for(let i=0;i<R.length;i++){
+  let best=REGIONS[i][R_CTR],bn=-1;
+  const m=perRegion[i];
+  if(m)for(const [k,v] of m)if(v>bn){bn=v;best=k}
+  R[i].owner=best;
+ }
+ aggDirty();
 }
 
 /* ===== карта =====
@@ -348,8 +465,23 @@ let COUNTRIES=W_COUNTRIES,REGIONS=W_REGIONS,SETTLEMENTS=W_SETTLEMENTS;
 let view={x:0,y:0,w:7200,h:4711};
 const svgNS='http://www.w3.org/2000/svg';
 let pathEls=[],dotEls=[],labelEls=[],shelfEls=[],islandEls=[],regionBBox=[],terrainEls=[];
-function wrapRect(){const r=$('mapWrap').getBoundingClientRect();
- return {width:r.width||390,height:r.height||460,left:r.left,top:r.top}}
+/* v3.3.2: размер контейнера кэшируем — getBoundingClientRect на каждый кадр
+   панорамы форсил layout всего DOM из 12 тыс. узлов */
+let _wrapRect=null;
+function wrapRect(){
+ if(_wrapRect)return _wrapRect;
+ const r=$('mapWrap').getBoundingClientRect();
+ _wrapRect={width:r.width||390,height:r.height||460,left:r.left,top:r.top};
+ return _wrapRect;
+}
+function invalidateWrapRect(){_wrapRect=null}
+if(typeof window!=='undefined'){
+ window.addEventListener('resize',invalidateWrapRect);
+ window.addEventListener('orientationchange',()=>setTimeout(invalidateWrapRect,60));
+ if(typeof ResizeObserver!=='undefined')document.addEventListener('DOMContentLoaded',()=>{
+  try{new ResizeObserver(()=>{invalidateWrapRect()}).observe($('mapWrap'))}catch(e){}
+ });
+}
 /* подогнать высоту вида под контейнер: масштаб по X и Y одинаковый */
 function syncAspect(){
  const r=wrapRect();view.h=view.w*r.height/r.width;
@@ -367,24 +499,24 @@ function fitMap(){
  view.y=(MAPH-view.h)/2;clampView();applyView(true);
 }
 function pathBBox(d){
- const n=d.match(/-?\d+(?:\.\d+)?/g);if(!n)return[0,0,0,0];
- let x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
- for(let k=0;k+1<n.length;k+=2){const x=+n[k],y=+n[k+1];
-  if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
- return[x0,y0,x1,y1];
+ /* v3.3.2: без массива всех чисел пути (1178 путей при каждой смене карты) */
+ let x0=1e18,y0=1e18,x1=-1e18,y1=-1e18,k=0;
+ const re=/-?\d+(?:\.\d+)?/g;let m;
+ while((m=re.exec(d))){const v=+m[0];
+  if(k++%2===0){if(v<x0)x0=v;if(v>x1)x1=v}
+  else{if(v<y0)y0=v;if(v>y1)y1=v}}
+ return x0>1e17?[0,0,0,0]:[x0,y0,x1,y1];
 }
 function buildMap(){
- const g=$('mapG'),sg=$('settleG'),lg=$('labelG'),sh=$('shelfG'),ig=$('islandG'),
-       clip=$('landClip');
+ const g=$('mapG'),sg=$('settleG'),lg=$('labelG'),sh=$('shelfG'),ig=$('islandG');
  g.innerHTML='';sg.innerHTML='';lg.innerHTML='';sh.innerHTML='';ig.innerHTML='';
- clip.innerHTML='';
+ /* v3.3.2: landClip нигде не использовался, а строил ещё 1178 путей в DOM */
  pathEls=[];dotEls=[];labelEls=[];shelfEls=[];islandEls=[];regionBBox=[];terrainEls=[];
+ _dotShown=null;_labelShown=null;_paintCache=null;_labelOrderKey='';
  const capOfRegion={};
  SETTLEMENTS.forEach((s,i)=>{if(s[S_TYPE]===3)capOfRegion[s[S_REG]]=i});
  REGIONS.forEach((r,i)=>{
   const bb=pathBBox(r[R_PATH]);regionBBox.push(bb);
-  const cp=document.createElementNS(svgNS,'path');
-  cp.setAttribute('d',r[R_PATH]);clip.appendChild(cp);
   const shelf=document.createElementNS(svgNS,'path');
   shelf.setAttribute('d',r[R_PATH]);sh.appendChild(shelf);shelfEls.push(shelf);
   const p=document.createElementNS(svgNS,'path');
@@ -411,9 +543,11 @@ function buildMap(){
   const c=document.createElementNS(svgNS,'circle');
   c.setAttribute('cx',s[S_X]);c.setAttribute('cy',s[S_Y]);
   c.setAttribute('r',2);
+  c.setAttribute('class','d'+s[S_TYPE]);
   c.setAttribute('stroke','rgba(9,16,26,.85)');
-  c.dataset.settle=i;sg.appendChild(c);dotEls.push(c);
+  c.dataset.settle=i;c.style.display='none';sg.appendChild(c);dotEls.push(c);
   const t=document.createElementNS(svgNS,'text');
+  t.setAttribute('class','l'+s[S_TYPE]);
   t.setAttribute('fill',s[S_TYPE]===3?'#f7f9fc':'#dde6f2');
   t.setAttribute('stroke','rgba(8,14,24,.62)');t.setAttribute('paint-order','stroke');
   t.setAttribute('font-weight',s[S_TYPE]>=2?'600':'400');
@@ -447,64 +581,148 @@ function labelTier(type,scale){
  if(type===1)return scale>1.6;
  return scale>3.0;
 }
+/* ===== v3.3.2: вид карты =====
+   Лёгкая часть (viewBox + CSS-переменная --u) — каждый вызов, мгновенно.
+   Тяжёлая (видимость точек/подписей, столкновения, бейджи) — не чаще кадра,
+   только при заметной смене масштаба/яруса и с отсечением вне экрана.
+   Раньше каждый кадр зума трогал ~10 тыс. SVG-узлов setAttribute. */
+let _dotShown=null,_labelShown=null,_labelOrder=null,_labelOrderKey='';
+let _labelGrid=null,_viewHeavyRaf=0,_viewHeavyTimer=0,_lastSelRegion=-2,_lastSelSettle=-2;
+let _heavyView=null,_uScale=0;
+function labelOrder(){
+ const key=mapMode+'|'+SETTLEMENTS.length+'|'+player()+'|'+selSettle;
+ if(_labelOrder&&key===_labelOrderKey)return _labelOrder;
+ _labelOrderKey=key;
+ const me=player(),prio=new Float64Array(SETTLEMENTS.length);
+ for(let i=0;i<SETTLEMENTS.length;i++){
+  const s=SETTLEMENTS[i];
+  prio[i]=(i===selSettle?1e9:0)+s[S_TYPE]*1e6
+   +Math.log10(s[S_POP]+10)*1e4+(S[i]&&S[i].owner===me?5000:0);
+ }
+ _labelOrder=SETTLEMENTS.map((s,i)=>i).sort((a,b)=>prio[b]-prio[a]);
+ return _labelOrder;
+}
 function applyView(force){
  clampView();
- $('map').setAttribute('viewBox',`${view.x} ${view.y} ${view.w} ${view.h}`);
+ const mapEl=$('map');
+ mapEl.setAttribute('viewBox',`${view.x} ${view.y} ${view.w} ${view.h}`);
  const scale=mapScale();
- const tier=[3,2,1,0].map(t=>labelTier(t,scale)?1:0).join('')+zoomTier(scale);
- if(!force&&lastStyleScale&&Math.abs(scale/lastStyleScale-1)<0.03&&tier===lastTier)return;
- lastStyleScale=scale;lastTier=tier;
- const u=1/scale; // одна экранная точка в единицах карты
- for(let i=0;i<pathEls.length;i++){
-   pathEls[i].setAttribute('stroke-width',(i===selRegion?1.8:0.75)*u);
-   shelfEls[i].setAttribute('stroke-width',5.5*u);
+ /* --u трогаем только при заметной смене масштаба: каждая запись
+    инвалидирует стили всех точек и подписей */
+ if(force||!_uScale||Math.abs(scale/_uScale-1)>=0.02){
+  _uScale=scale;mapEl.style.setProperty('--u',1/scale);
  }
- /* островные диски: минимум ~7px на мире, с приближением уступают настоящему полигону */
+ if(selRegion!==_lastSelRegion){
+  if(pathEls[_lastSelRegion])pathEls[_lastSelRegion].classList.remove('sel');
+  if(pathEls[selRegion])pathEls[selRegion].classList.add('sel');
+  _lastSelRegion=selRegion;
+ }
+ if(selSettle!==_lastSelSettle){
+  if(dotEls[_lastSelSettle])dotEls[_lastSelSettle].classList.remove('sel');
+  if(dotEls[selSettle])dotEls[selSettle].classList.add('sel');
+  _lastSelSettle=selSettle;
+ }
+ const tier=[3,2,1,0].map(t=>labelTier(t,scale)?1:0).join('')+zoomTier(scale);
+ const panned=!_heavyView||Math.abs(view.x-_heavyView.x)>view.w*0.28
+   ||Math.abs(view.y-_heavyView.y)>view.h*0.28;
+ const needHeavy=force||!lastStyleScale||tier!==lastTier||panned
+   ||Math.abs(scale/lastStyleScale-1)>=0.04;
+ if(!needHeavy)return;
+ if(force){mapEl.classList.remove('mfZooming');applyViewHeavy(scale,tier);return}
+ /* быстрый режим: подписи прячем на время жеста, возвращаем после */
+ if(perfOn())mapEl.classList.add('mfZooming');
+ /* коалесинг: тяжёлая часть максимум раз в кадр + финальная после жеста */
+ if(!_viewHeavyRaf){
+  _viewHeavyRaf=requestAnimationFrame(()=>{
+   _viewHeavyRaf=0;
+   const sc=mapScale();
+   applyViewHeavy(sc,[3,2,1,0].map(t=>labelTier(t,sc)?1:0).join('')+zoomTier(sc));
+  });
+ }
+ clearTimeout(_viewHeavyTimer);
+ _viewHeavyTimer=setTimeout(()=>{ /* жест закончился — точные подписи */
+  $('map').classList.remove('mfZooming');
+  const sc=mapScale();
+  if(Math.abs(sc/lastStyleScale-1)>=0.005)
+   applyViewHeavy(sc,[3,2,1,0].map(t=>labelTier(t,sc)?1:0).join('')+zoomTier(sc));
+ },140);
+}
+function applyViewHeavy(scale,tier){
+ lastStyleScale=scale;lastTier=tier;_heavyView={x:view.x,y:view.y};
+ _uScale=scale;$('map').style.setProperty('--u',1/scale);
+ /* свечение шельфа — только на дальнем зуме, ближе оно лишь грузит растеризацию */
+ const shelf=$('shelfG');
+ const shelfShow=!perfOn()&&scale<=0.38;
+ if(shelf._shown!==shelfShow){shelf._shown=shelfShow;
+  shelf.style.display=shelfShow?'':'none'}
+ const u=1/scale; // одна экранная точка в единицах карты
+ const rect=wrapRect();
+ /* островные диски: минимум ~7px на мире, с приближением уступают полигону */
  const islFade=1-tierFade(scale,0.4,0.9);
  for(const isl of islandEls){
   const realPx=isl.real*scale;
   const rPx=Math.max(realPx,7*islFade);
-  const r=rPx*u;
-  isl.el.setAttribute('rx',r);isl.el.setAttribute('ry',r*0.74);
-  isl.el.setAttribute('stroke-width',1.1*u);
-  /* диск нужен только пока настоящая земля мельче ~6px */
-  isl.el.style.display=(realPx>=6.5||rPx<2)?'none':'';
+  const show=!(realPx>=6.5||rPx<2);
+  if(isl._shown!==show){isl._shown=show;isl.el.style.display=show?'':'none'}
+  if(show){const r=rPx*u;
+   isl.el.setAttribute('rx',r);isl.el.setAttribute('ry',r*0.74);}
  }
+ /* точки: только видимые на экране, display меняем лишь при смене состояния */
+ if(!_dotShown||_dotShown.length!==dotEls.length)
+  _dotShown=new Uint8Array(dotEls.length);
+ const mx=view.w*0.36,my=view.h*0.36;
+ const vx0=view.x-mx,vy0=view.y-my,vx1=view.x+view.w+mx,vy1=view.y+view.h+my;
+ const world=mapMode==='world';
  for(let i=0;i<dotEls.length;i++){
    const s=SETTLEMENTS[i],type=s[S_TYPE];
-   const show=mapMode==='world'?(type===3||(type===2&&scale>0.42)||(type===1&&scale>0.95)||(type===0&&scale>1.6)||i===selSettle):(type===3||(type===2&&scale>0.55)||(type===1&&scale>1.3)||(type===0&&scale>2.4)||i===selSettle);
-   dotEls[i].style.display=show?'':'none';
-   dotEls[i].setAttribute('r',DOT_PX[type]*u);
-   dotEls[i].setAttribute('stroke-width',(i===selSettle?1.6:0.85)*u);
+   const inView=s[S_X]>=vx0&&s[S_X]<=vx1&&s[S_Y]>=vy0&&s[S_Y]<=vy1;
+   const show=inView&&(i===selSettle||(world
+     ?(type===3||(type===2&&scale>0.42)||(type===1&&scale>0.95)||(type===0&&scale>1.6))
+     :(type===3||(type===2&&scale>0.55)||(type===1&&scale>1.3)||(type===0&&scale>2.4))));
+   const v=show?1:0;
+   if(_dotShown[i]!==v){_dotShown[i]=v;dotEls[i].style.display=show?'':'none'}
  }
- /* подписи: экранный размер + отсечение пересечений по приоритету */
- const order=SETTLEMENTS.map((s,i)=>i).sort((a,b)=>{
-   const pa=(a===selSettle?1e9:0)+SETTLEMENTS[a][S_TYPE]*1e6+Math.log10(SETTLEMENTS[a][S_POP]+10)*1e4
-     +(S[a]&&S[a].owner===player()?5000:0);
-   const pb=(b===selSettle?1e9:0)+SETTLEMENTS[b][S_TYPE]*1e6+Math.log10(SETTLEMENTS[b][S_POP]+10)*1e4
-     +(S[b]&&S[b].owner===player()?5000:0);
-   return pb-pa});
- const placed=[],cell=64,grid=new Map();lastLabelBoxes=placed;
- const pad=scale<0.2?10:5;
+ /* подписи: экранный размер (CSS) + столкновения по приоритету,
+    кандидаты только в кадре с запасом под ширину подписи */
+ if(!_labelShown||_labelShown.length!==labelEls.length)
+  _labelShown=new Uint8Array(labelEls.length);
+ const order=labelOrder();
+ const placed=[],cell=64,grid=new Map();lastLabelBoxes=placed;_labelGrid=grid;
+ const pad=(scale<0.2?10:5)+(perfOn()?4:0);
+ const lx0=-rect.width*0.36-190,ly0=-rect.height*0.36-30,
+       lx1=rect.width*1.36+40,ly1=rect.height*1.36+30;
  for(const i of order){
    const s=SETTLEMENTS[i],t=labelEls[i],type=s[S_TYPE];
-   if(!labelTier(type,scale)&&i!==selSettle){t.style.display='none';continue}
-   const px=LABEL_PX[type],name=t.textContent;
-   const wpx=name.length*px*0.60+6,hpx=px+4;
-   const X=(s[S_X]-view.x)*scale+DOT_PX[type]+3,Y=(s[S_Y]-view.y)*scale-hpx/2;
-   let clash=false;
-   const gx=Math.floor(X/cell),gy=Math.floor(Y/cell);
-   for(let ax=gx-2;ax<=gx+2&&!clash;ax++)for(let ay=gy-1;ay<=gy+1&&!clash;ay++){
-     const lst=grid.get(ax+'_'+ay);if(!lst)continue;
-     for(const b of lst)if(X<b.x+b.w+pad&&X+wpx+pad>b.x&&Y<b.y+b.h+3&&Y+hpx+3>b.y){clash=true;break}
+   if(i!==selSettle&&!labelTier(type,scale)){
+     if(_labelShown[i]){_labelShown[i]=0;t.style.display='none'}
+     continue;
    }
-   if(clash&&i!==selSettle){t.style.display='none';continue}
+   const px=LABEL_PX[type];
+   const X=(s[S_X]-view.x)*scale+DOT_PX[type]+3;
+   const Y=(s[S_Y]-view.y)*scale-(px+4)/2;
+   if(i!==selSettle&&(X<lx0||X>lx1||Y<ly0||Y>ly1)){
+     if(_labelShown[i]){_labelShown[i]=0;t.style.display='none'}
+     continue;
+   }
+   const name=t.textContent;
+   const wpx=name.length*px*0.60+6,hpx=px+4;
+   let clash=false;
+   if(i!==selSettle){
+    const gx=Math.floor(X/cell),gy=Math.floor(Y/cell);
+    for(let ax=gx-2;ax<=gx+2&&!clash;ax++)for(let ay=gy-1;ay<=gy+1&&!clash;ay++){
+      const lst=grid.get(ax+'_'+ay);if(!lst)continue;
+      for(const b of lst)
+        if(X<b.x+b.w+pad&&X+wpx+pad>b.x&&Y<b.y+b.h+3&&Y+hpx+3>b.y){clash=true;break}
+    }
+   }
+   if(clash){
+     if(_labelShown[i]){_labelShown[i]=0;t.style.display='none'}
+     continue;
+   }
    const box={x:X,y:Y,w:wpx,h:hpx};placed.push(box);
    const k=Math.floor(X/cell)+'_'+Math.floor(Y/cell);
    if(!grid.has(k))grid.set(k,[]);grid.get(k).push(box);
-   t.style.display='';
-   t.setAttribute('font-size',px*u);
-   t.setAttribute('stroke-width',2.6*u);
+   if(!_labelShown[i]){_labelShown[i]=1;t.style.display=''}
    t.setAttribute('x',s[S_X]+(DOT_PX[type]+3)*u);
    t.setAttribute('y',s[S_Y]+px*0.35*u);
  }
@@ -531,39 +749,71 @@ function frameCountry(ci){
  applyView(true);
 }
 window.addEventListener('resize',()=>applyView(true));
+/* v3.3.2: перекраска только изменившихся регионов/точек (раньше ~4500
+   setAttribute на каждый вызов, а paintMap зовут после каждого действия) */
+let _paintCache=null;
 function paintMap(){
+ aggDirty();
+ const me=player();
+ if(!_paintCache||_paintCache.reg.length!==REGIONS.length)
+  _paintCache={reg:new Array(REGIONS.length),isl:new Array(islandEls.length),
+               dot:new Array(S.length),selReg:-2,selSet:-2,me:-2};
+ const pc=_paintCache;
+ const meChanged=pc.me!==me;pc.me=me;
  for(let i=0;i<REGIONS.length;i++){
   const owner=R[i].owner;
+  const key=owner*4+(i===selRegion?1:0);
+  if(!meChanged&&pc.reg[i]===key)continue;
+  pc.reg[i]=key;
   const terTint=REGIONS[i][R_TER]==='mountain'?-16:REGIONS[i][R_TER]==='north'?13:REGIONS[i][R_TER]==='coast'?5:0;
-  pathEls[i].setAttribute('fill',shade(C[owner].color,(owner===player()?24:-12)+terTint));
+  pathEls[i].setAttribute('fill',shade(C[owner].color,(owner===me?24:-12)+terTint));
   pathEls[i].setAttribute('stroke',i===selRegion?'#ffd76a':'rgba(9,16,26,.62)');
  }
- for(const isl of islandEls){
-  const owner=R[isl.reg].owner;
-  isl.el.setAttribute('fill',shade(C[owner].color,owner===player()?30:-6));
+ for(let k=0;k<islandEls.length;k++){
+  const isl=islandEls[k],owner=R[isl.reg].owner;
+  if(!meChanged&&pc.isl[k]===owner)continue;
+  pc.isl[k]=owner;
+  isl.el.setAttribute('fill',shade(C[owner].color,owner===me?30:-6));
  }
  for(let i=0;i<S.length;i++){
   const s=S[i];
-  dotEls[i].setAttribute('fill',s.owner===player()?'#ffd76a':shade(C[s.owner].color,40));
+  const key=s.owner*2+(i===selSettle?1:0);
+  if(!meChanged&&pc.dot[i]===key)continue;
+  pc.dot[i]=key;
+  dotEls[i].setAttribute('fill',s.owner===me?'#ffd76a':shade(C[s.owner].color,40));
   dotEls[i].setAttribute('stroke',i===selSettle?'#fff':'rgba(10,16,26,.8)');
  }
  paintStacks(true);updateTop();
 }
 let lastBadgeScale=0;
+function labelClashAt(X,Y,wpx,hpx){
+ /* столкновения с подписями через сетку из applyViewHeavy, не O(n) на бейдж */
+ if(!_labelGrid)return lastLabelBoxes.some(b=>X<b.x+b.w&&X+wpx>b.x&&Y<b.y+b.h&&Y+hpx>b.y);
+ const cell=64,gx=Math.floor(X/cell),gy=Math.floor(Y/cell);
+ for(let ax=gx-1;ax<=gx+1;ax++)for(let ay=gy-1;ay<=gy+1;ay++){
+  const lst=_labelGrid.get(ax+'_'+ay);if(!lst)continue;
+  for(const b of lst)if(X<b.x+b.w&&X+wpx>b.x&&Y<b.y+b.h&&Y+hpx>b.y)return true;
+ }
+ return false;
+}
 function paintStacks(force){
  const g=$('stackG');
  const scale=mapScale();
  if(force===false&&lastBadgeScale&&Math.abs(scale/lastBadgeScale-1)<0.03)return;
  lastBadgeScale=scale;
  g.innerHTML='';
- const u=1/scale,me=player();
+ if(scale<=1.0&&selSettle<0)return; /* бейджей на этом зуме нет, кроме выбранного */
+ const u=1/scale,me=player(),rect=wrapRect();
  const cand=[];
  for(let i=0;i<S.length;i++){
    const s=S[i],type=SETTLEMENTS[i][S_TYPE];
    const show=i===selSettle
      ||(scale>1.9&&s.gar>=5)
      ||(scale>1.0&&type>=2&&s.gar>=6&&me>=0&&atWar(me,s.owner));
-   if(show)cand.push(i);
+   if(!show)continue;
+   const X=(SETTLEMENTS[i][S_X]-view.x)*scale,Y=(SETTLEMENTS[i][S_Y]-view.y)*scale;
+   if(i!==selSettle&&(X<-60||X>rect.width+60||Y<-60||Y>rect.height+60))continue;
+   cand.push(i);
  }
  cand.sort((a,b)=>(b===selSettle?1e9:0)+S[b].gar*100+SETTLEMENTS[b][S_TYPE]
    -((a===selSettle?1e9:0)+S[a].gar*100+SETTLEMENTS[a][S_TYPE]));
@@ -573,7 +823,7 @@ function paintStacks(force){
    const txt=String(s.gar),wpx=txt.length*6.4+9,hpx=14;
    const X=(st[S_X]-view.x)*scale-wpx/2,Y=(st[S_Y]-view.y)*scale-DOT_PX[st[S_TYPE]]-hpx-3;
    if(i!==selSettle&&(placed.some(b=>X<b.x+b.w+2&&X+wpx+2>b.x&&Y<b.y+b.h+2&&Y+hpx+2>b.y)
-     ||lastLabelBoxes.some(b=>X<b.x+b.w&&X+wpx>b.x&&Y<b.y+b.h&&Y+hpx>b.y)))continue;
+     ||labelClashAt(X,Y,wpx,hpx)))continue;
    placed.push({x:X,y:Y,w:wpx,h:hpx});
    const own=s.owner===me,war=me>=0&&atWar(me,s.owner);
    const grp=document.createElementNS(svgNS,'g');grp.style.pointerEvents='none';
@@ -600,7 +850,7 @@ function updateTop(){
  $('rMoney').textContent=fmt(c.money);$('rFood').textContent=fmt(c.food);
  $('rSteel').textContent=fmt(c.steel);$('rOil').textContent=fmt(c.oil);
  $('rMan').textContent=fmt(c.man);$('rArmy').textContent=fmt(countryArmy(p));
- const mine=countrySettlements(p).length,caps=S.filter((s,i)=>s.owner===p&&SETTLEMENTS[i][S_TYPE]===3).length;
+ const mine=countrySettlements(p).length,caps=countryCaps(p);
  $('goalBox').innerHTML=`Цель: 35% населённых пунктов или 15 столиц.<br>У тебя: <b>${mine}</b> из ${S.length} (${(mine/S.length*100).toFixed(1)}%), столиц: <b>${caps}</b>.`+
   (mode==='online'?`<br>Комната: <b>${NET.code||'—'}</b> · ${NET.connected?'🟢 на связи':'🔴 нет связи'}`:'');
 }
@@ -625,7 +875,7 @@ function updateTop(){
   };
   inertiaId=requestAnimationFrame(step);
  }
- wrap.addEventListener('pointerdown',e=>{stopInertia();velX=velY=0;lastT=performance.now();
+ wrap.addEventListener('pointerdown',e=>{invalidateWrapRect();stopInertia();velX=velY=0;lastT=performance.now();
    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
    sx=e.clientX;sy=e.clientY;moved=0;
    if(pointers.size===2){const p=[...pointers.values()];lastDist=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y)}});
@@ -666,7 +916,7 @@ function updateTop(){
  $('zoomHome').onclick=()=>fitMap();
 })();
 function screenToMap(e){
- const rect=$('mapWrap').getBoundingClientRect();
+ const rect=wrapRect();
  return {x:view.x+(e.clientX-rect.left)/rect.width*view.w,
          y:view.y+(e.clientY-rect.top)/rect.height*view.h};
 }
@@ -703,8 +953,8 @@ function selectRegion(i){
 }
 function nearestOwnGarrison(target,ci,maxDist){
  let best=-1,bd=1e9;
- for(let i=0;i<S.length;i++){
-  if(S[i].owner!==ci||S[i].gar<2)continue;
+ for(const i of ownSettlements(ci)){
+  if(S[i].gar<2)continue;
   const d=settleDist(i,target);
   if(d<bd&&d<=maxDist){bd=d;best=i}
  }
@@ -819,27 +1069,56 @@ function waveAnim(x1,y1,x2,y2,color,count,dur,onDone){
  setTimeout(()=>{if(!w.fired){w.fired=true;waves=waves.filter(x=>x!==w);if(onDone)onDone()}},(dur||1300)+120);
 }
 function captureWave(x,y,color){waves.push({ring:true,x1:x,y1:y,x2:x,y2:y,color,count:0,t0:performance.now(),dur:1100})}
+/* v3.3.2: оверлей карты не крутится вхолостую: пауза под панелями/боем и
+   в свёрнутой вкладке, 30 кадров/с в покое (20 в быстром режиме),
+   60 только во время волн/ядерных эффектов. Раньше — 60 всегда, с
+   getBoundingClientRect и полной перерисовкой canvas в DPR до 3. */
+let _overlayLast=0,_pulseCache=null,_pulseKey='';
+function overlayBlocked(){
+ if(document.hidden)return true;
+ for(const id of ['battleOverlay','navalOverlay','panelOverlay','startOverlay']){
+  const el=$(id);
+  if(el&&el.style.display!=='none'&&el.style.display!=='')return true;
+ }
+ return false;
+}
+function warPulseList(){
+ const p=player(),key=turn+'|'+wars.size+'|'+p+'|'+mapMode;
+ if(_pulseCache&&key===_pulseKey)return _pulseCache;
+ _pulseKey=key;_pulseCache=[];
+ if(!wars.size||p<0)return _pulseCache;
+ const foes=new Set(enemiesOf(p));
+ if(!foes.size)return _pulseCache;
+ const maxD=mapMode==='world'?175:120;
+ for(let i=0;i<S.length;i++){
+  if(!foes.has(S[i].owner))continue;
+  if(nearestOwnGarrison(i,p,maxD)>=0)_pulseCache.push(i);
+ }
+ return _pulseCache;
+}
 (function waveLoop(){
  requestAnimationFrame(waveLoop);
  const cv=$('waveCanvas'),wrap=$('mapWrap');
  if(!wrap||!started)return;
- const rect=wrap.getBoundingClientRect();
- const dpr=Math.min(3,window.devicePixelRatio||1);
+ const now0=performance.now();
+ const busy=waves.length||(typeof nukeFx!=='undefined'&&nukeFx.length);
+ const interval=busy?0:(perfOn()?50:33);
+ if(now0-_overlayLast<interval)return;
+ if(overlayBlocked())return;
+ _overlayLast=now0;
+ const rect=wrapRect();
+ const dpr=Math.min(perfOn()?1.5:2,window.devicePixelRatio||1);
  if(cv.width!==Math.round(rect.width*dpr)||cv.height!==Math.round(rect.height*dpr)){
   cv.width=Math.round(rect.width*dpr);cv.height=Math.round(rect.height*dpr)}
  const ctx=cv.getContext('2d');
  ctx.setTransform(dpr,0,0,dpr,0,0);
  ctx.clearRect(0,0,rect.width,rect.height);
  const toScreen=(x,y)=>[(x-view.x)/view.w*rect.width,(y-view.y)/view.h*rect.height];
- const now=performance.now();
+ const now=now0;
  drawTradeRoutes(ctx,toScreen,rect,now);
- // пульс приграничных городов на войне
- if(wars.size){
-  const p=player();
-  for(let i=0;i<S.length;i++){
-   if(S[i].owner===p)continue;
-   if(!atWar(p,S[i].owner))continue;
-   if(nearestOwnGarrison(i,p,mapMode==='world'?175:120)<0)continue;
+ // пульс приграничных городов на войне (список кэшируется, не O(n²) на кадр)
+ if(wars.size&&!perfOn()){
+  for(const i of warPulseList()){
    const [sx,sy]=toScreen(SETTLEMENTS[i][S_X],SETTLEMENTS[i][S_Y]);
    if(sx<-20||sy<-20||sx>rect.width+20||sy>rect.height+20)continue;
    const r=8+4*Math.sin(now/280+i);
@@ -859,7 +1138,7 @@ function captureWave(x,y,color){waves.push({ring:true,x1:x,y1:y,x2:x,y2:y,color,
    return true;
   }
   // перетекающая волна: цепочка растущих пятен вдоль пути
-  const steps=16;
+  const steps=perfOn()?9:16;
   for(let k=0;k<=steps;k++){
    const f=k/steps;
    const local=clamp((t*1.25-f)*3.2,0,1);
@@ -889,13 +1168,19 @@ let nukeFx=[];
 function nukeStrikeFx(x1,y1,x2,y2,intercepted){
  nukeFx.push({x1,y1,x2,y2,intercepted:!!intercepted,t0:performance.now(),seed:Math.random()*1e9});
 }
+let _nukedCache=null,_nukedKey='';
 function drawNukeFx(ctx,toScreen,rect,now){
- // радиоактивные руины на месте ударов
- for(let i=0;i<S.length;i++){
-  if(!S[i].nuked)continue;
+ // радиоактивные руины на месте ударов (список кэшируется по ходу)
+ const nkey=turn+'|'+S.length+'|'+nukeFx.length;
+ if(!_nukedCache||_nukedKey!==nkey){
+  _nukedKey=nkey;_nukedCache=[];
+  for(let i=0;i<S.length;i++)if(S[i].nuked)_nukedCache.push(i);
+ }
+ const sc=mapScale();
+ for(const i of _nukedCache){
   const [sx,sy]=toScreen(SETTLEMENTS[i][S_X],SETTLEMENTS[i][S_Y]);
   if(sx<-40||sy<-40||sx>rect.width+40||sy>rect.height+40)continue;
-  const sc=mapScale(),r=Math.max(9,26*sc);
+  const r=Math.max(9,26*sc);
   const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,r);
   gr.addColorStop(0,'rgba(20,18,14,.85)');gr.addColorStop(.55,'rgba(46,42,30,.55)');gr.addColorStop(1,'rgba(120,160,60,0)');
   ctx.fillStyle=gr;ctx.beginPath();ctx.ellipse(sx,sy,r,r*.62,0,0,7);ctx.fill();
@@ -1081,7 +1366,8 @@ function launchOffensive(src,tgt,force,opts){
       if(opts.onDone)opts.onDone(res.win)}});
  };
  if(opts.noWave){doBattle();return}
- waveAnim(a[S_X],a[S_Y],b[S_X],b[S_Y],C[atkCountry].color,force,opts.fast?650:1350,doBattle);
+ waveAnim(a[S_X],a[S_Y],b[S_X],b[S_Y],C[atkCountry].color,force,
+   opts.fast?(perfOn()?380:550):1350,doBattle);
  beep(330,0.15,'triangle',0.05);
 }
 
@@ -2318,16 +2604,10 @@ function applyRemoteBattleAction(a){
 
 /* ===== экономика и ход ===== */
 function countryIncome(ci){
- let inc={money:0,food:0,steel:0,oil:0};
- for(let i=0;i<R.length;i++)if(R[i].owner===ci){
-  inc.money+=REGIONS[i][R_INC];inc.food+=REGIONS[i][R_FOOD];
-  inc.steel+=REGIONS[i][R_STEEL];inc.oil+=REGIONS[i][R_OIL];
- }
- inc.money+=Math.round(countrySettlements(ci).length*0.35);
- // здания городов дают немного налогов/производства
- for(let i=0;i<S.length;i++)if(S[i].owner===ci){const b=cityBuild(i);
-  inc.money+=b.market+(b.factory||0)*3+(b.university||0)*2;inc.food+=b.warehouse>0?1:0;inc.steel+=(b.port>0?1:0)+(b.factory||0)*2}
- return inc;
+ /* v3.3.2: из агрегатов agg() — регионы, пункты и здания одним проходом */
+ const a=agg();
+ return {money:a.incM[ci]||0,food:a.incF[ci]||0,
+         steel:a.incS[ci]||0,oil:a.incO[ci]||0};
 }
 function applyEconomy(){
  processTradeEconomy();
@@ -2340,8 +2620,8 @@ function applyEconomy(){
   c.man+=Math.round(2+C[ci].pop*0.22);
   if(c.food<0){ // голод: дезертирство
    c.food=0;
-   const mine=S.filter(s=>s.owner===ci&&s.gar>1);
-   if(mine.length)mine[Math.floor(Math.random()*mine.length)].gar--;
+   const mine=ownSettlements(ci).filter(i=>S[i].gar>1);
+   if(mine.length)S[mine[Math.floor(Math.random()*mine.length)]].gar--;
    if(isHumanCountry(ci))log(`🌾 ${c.name}: не хватает еды, дивизии тают! Покупай еду на рынке.`,true);
   }
   c.money=Math.max(0,c.money);
@@ -2358,9 +2638,9 @@ function aiCountryTurn(ci,animQueue){
  aiTradeTurn(ci);aiMegaTurn(ci);
  // набор войск в приграничных и крупных пунктах
  let budget=Math.floor(c.money*0.55);
- const mine=S.map((s,i)=>[s,i]).filter(([s])=>s.owner===ci)
-   .sort((a,b)=>SETTLEMENTS[b[1]][S_TYPE]-SETTLEMENTS[a[1]][S_TYPE]);
- for(const [s,i] of mine){
+ const mine=ownSettlements(ci).slice()
+   .sort((a,b)=>SETTLEMENTS[b][S_TYPE]-SETTLEMENTS[a][S_TYPE]);
+ for(const i of mine){
   if(budget<12||c.man<2)break;
   const border=nearestEnemySettle(i,ci,130)>=0;
   if(border||SETTLEMENTS[i][S_TYPE]>=2){
@@ -2368,8 +2648,7 @@ function aiCountryTurn(ci,animQueue){
   }
  }
  // дипломатия: война слабому соседу / мир при проигрыше
- const enemies=[];for(const k of wars){const[a,b]=k.split('_').map(Number);
-  if(a===ci)enemies.push(b);if(b===ci)enemies.push(a)}
+ const enemies=enemiesOf(ci);
  if(!enemies.length&&Math.random()<0.16*diffBonus){
   const neigh=neighborCountries(ci).filter(n=>!allied(ci,n)&&countrySettlements(n).length);
   if(neigh.length){
@@ -2383,9 +2662,9 @@ function aiCountryTurn(ci,animQueue){
  }
  // наступления волнами по врагам
  let attacks=difficulty===2?3:2;
- const sources=S.map((s,i)=>[s,i]).filter(([s])=>s.owner===ci&&s.gar>=5)
-   .sort((a,b)=>b[0].gar-a[0].gar);
- for(const [s,src] of sources){
+ const sources=ownSettlements(ci).filter(i=>S[i].gar>=5)
+   .sort((a,b)=>S[b].gar-S[a].gar);
+ for(const src of sources){
   if(attacks<=0)break;
   if(S[src].owner!==ci||S[src].gar<5)continue;
   let best=-1,bestScore=-1e9;
@@ -2438,8 +2717,7 @@ function buildAdj(){
 function neighborCountries(ci){
  if(!ADJ)buildAdj();
  const set=new Set();
- for(let i=0;i<S.length;i++){
-  if(S[i].owner!==ci)continue;
+ for(const i of ownSettlements(ci)){
   for(const [j,d] of ADJ[i])if(d<70&&S[j].owner!==ci)set.add(S[j].owner);
  }
  return [...set];
@@ -2467,17 +2745,34 @@ function renderSelCardReset(){
 }
 function runWorldTurn(done){
  turnBusy=true;
- applyEconomy();
- const queue=[];
- for(let ci=0;ci<C.length;ci++){
-  if(isHumanCountry(ci))continue;
-  aiCountryTurn(ci,queue);
- }
+ const btn=$('btnEnd');if(btn)btn.disabled=true;
+ hint('⏳ Ход соперников…');
+ /* v3.3.2: экономика и ИИ 233 стран режутся на куски между кадрами —
+    интерфейс не зависает на секунды, карта продолжает жить */
+ setTimeout(()=>{
+  applyEconomy();
+  const queue=[];
+  let ci=0;
+  const aiChunk=()=>{
+   const t0=performance.now();
+   while(ci<C.length&&performance.now()-t0<14){
+    const c=ci++;
+    if(!isHumanCountry(c))aiCountryTurn(c,queue);
+   }
+   if(ci<C.length){requestAnimationFrame(aiChunk);return}
+   runAiQueue(queue,done);
+  };
+  requestAnimationFrame(aiChunk);
+ },30);
+}
+function runAiQueue(queue,done){
  // анимации волн ИИ по очереди, бои против человека — настоящие тактические
  let idx=0,animated=0;
  const step=()=>{
   if(idx>=queue.length){
-   turn++;turnBusy=false;paintMap();autosave();checkEnd();
+   turn++;turnBusy=false;
+   const btn=$('btnEnd');if(btn)btn.disabled=false;
+   paintMap();autosave();checkEnd();
    if(done)done();
    return;
   }
@@ -2488,10 +2783,10 @@ function runWorldTurn(done){
    hint(`⚔️ ${C[atkCountry].name} атакует ${SETTLEMENTS[a.tgt][S_NAME]}! Обороняйся!`);
    launchOffensive(a.src,a.tgt,a.force,{fast:true,
      onDone:()=>setTimeout(step,350)});
-  }else if(animated<7){
+  }else if(animated<(perfOn()?2:5)){
    animated++;
    launchOffensive(a.src,a.tgt,a.force,{auto:true,fast:true,
-     onDone:()=>setTimeout(step,90)});
+     onDone:()=>setTimeout(step,perfOn()?20:45)});
   }else{
    launchOffensive(a.src,a.tgt,a.force,{auto:true,noWave:true,onDone:()=>step()});
   }
@@ -3802,11 +4097,31 @@ function toggleNukes(){
 
 /* ===== сохранение ===== */
 function snapshot(){
- return {v:4,mode,difficulty,turn,humans,curHuman,scenario,nukesEnabled,fleets,generals,missions,spyReady,intelUntil,nextFleetId,nextGeneralId,
+ /* v3.3.2: разреженный сейв. Раньше ~1,1 МБ: rel — все 27 тыс. пар стран,
+    sBuild — 3395 объектов в основном нулей. Теперь только отличия от
+    начальных значений; старые сейвы restore читает как раньше. */
+ const sBuild={},sConstr={},sResist={},sAssim={},sPopMod={},sFort={},sNuked=[];
+ for(let i=0;i<S.length;i++){const s=S[i],b=cityBuild(i);
+  if(b.market||b.port||b.warehouse||b.factory||b.university||b.fortress)
+   sBuild[i]={...b};
+  if(s.constr)sConstr[i]=s.constr;
+  if(s.resist)sResist[i]=s.resist;
+  if(s.assim!==100&&s.assim!==undefined)sAssim[i]=s.assim;
+  if(s.popMod)sPopMod[i]=s.popMod;
+  const fortDef=SETTLEMENTS[i][S_TYPE]>=2?1:0;
+  if(s.fort!==fortDef)sFort[i]=s.fort;
+  if(s.nuked)sNuked.push(i);
+ }
+ let relOut=rel,relSparse=0;
+ if(_relBase&&_relBaseKey===mapMode+'|'+COUNTRIES.length){
+  relOut={};relSparse=1;
+  for(const k in rel)if(rel[k]!==_relBase[k])relOut[k]=rel[k];
+ }
+ return {v:4,sparse:1,mode,difficulty,turn,humans,curHuman,scenario,nukesEnabled,fleets,generals,missions,spyReady,intelUntil,nextFleetId,nextGeneralId,
   C:C.map(c=>({money:c.money,food:c.food,steel:c.steel,oil:c.oil,man:c.man,budget:c.budget,tech:c.tech,counter:c.counter,stats:c.stats,name:c.name})),
-  sOwner:S.map(s=>s.owner),sGar:S.map(s=>s.gar),sFort:S.map(s=>s.fort),
-  sBuild:S.map((s,i)=>cityBuild(i)),sConstr:S.map(s=>s.constr||null),sResist:S.map(s=>s.resist||0),sAssim:S.map(s=>s.assim||0),sPopMod:S.map(s=>s.popMod||0),sHome:S.map(s=>s.homeOwner),sNuked:S.map(s=>s.nuked?1:0),
-  rel,wars:[...wars],allies:[...allies],trades:[...trades],prices,priceHist,
+  sOwner:S.map(s=>s.owner),sGar:S.map(s=>s.gar),sFort,
+  sBuild,sConstr,sResist,sAssim,sPopMod,sHome:S.map(s=>s.homeOwner),sNuked,
+  rel:relOut,relSparse,wars:[...wars],allies:[...allies],trades:[...trades],prices,priceHist,
   routes,embargos:[...embargos],pendingOffers,nextRouteId,
   logs:logs.slice(0,20)};
 }
@@ -3817,13 +4132,23 @@ function restore(snap){
  mode=snap.mode||'solo';difficulty=snap.difficulty;turn=snap.turn;
  humans=snap.humans;curHuman=snap.curHuman||0;
  snap.C.forEach((c,i)=>Object.assign(C[i],c));
- snap.sOwner.forEach((o,i)=>{S[i].owner=o;S[i].gar=snap.sGar[i];S[i].fort=snap.sFort[i];
-   S[i].build=(snap.sBuild&&snap.sBuild[i])||{market:0,port:0,warehouse:0};
+ const nukedSet=Array.isArray(snap.sNuked)&&snap.sparse?new Set(snap.sNuked):null;
+ snap.sOwner.forEach((o,i)=>{S[i].owner=o;S[i].gar=snap.sGar[i];
+   S[i].fort=snap.sparse
+     ?(snap.sFort&&snap.sFort[i]!==undefined?snap.sFort[i]
+       :(SETTLEMENTS[i][S_TYPE]>=2?1:0))
+     :snap.sFort[i];
+   S[i].build=(snap.sBuild&&snap.sBuild[i])||{market:0,port:0,warehouse:0,factory:0,university:0,fortress:0};
    S[i].constr=(snap.sConstr&&snap.sConstr[i])||null;
-   S[i].resist=(snap.sResist&&snap.sResist[i])||0;S[i].assim=(snap.sAssim&&snap.sAssim[i])!==undefined?snap.sAssim[i]:100;
-   S[i].popMod=(snap.sPopMod&&snap.sPopMod[i])||0;S[i].nuked=!!(snap.sNuked&&snap.sNuked[i]);
+   S[i].resist=(snap.sResist&&snap.sResist[i])||0;
+   S[i].assim=snap.sparse
+     ?(snap.sAssim&&snap.sAssim[i]!==undefined?snap.sAssim[i]:100)
+     :((snap.sAssim&&snap.sAssim[i])!==undefined?snap.sAssim[i]:100);
+   S[i].popMod=(snap.sPopMod&&snap.sPopMod[i])||0;
+   S[i].nuked=nukedSet?nukedSet.has(i):!!(snap.sNuked&&snap.sNuked[i]);
    if(snap.sHome&&snap.sHome[i]!==undefined)S[i].homeOwner=snap.sHome[i]});
- rel=snap.rel||{};wars=new Set(snap.wars);allies=new Set(snap.allies);trades=new Set(snap.trades);
+ /* разреженный rel накладывается на начальные отношения из initState */
+ rel=snap.relSparse?{...rel,...(snap.rel||{})}:(snap.rel||{});wars=new Set(snap.wars);allies=new Set(snap.allies);trades=new Set(snap.trades);
  prices=snap.prices;logs=snap.logs||[];
  routes=snap.routes||[];embargos=new Set(snap.embargos||[]);pendingOffers=snap.pendingOffers||[];
  priceHist=snap.priceHist||{food:[prices.food],steel:[prices.steel],oil:[prices.oil]};
@@ -3837,11 +4162,29 @@ function restore(snap){
  $('startOverlay').style.display='none';
  buildMap();renderLog();renderSelCardReset();
 }
-function autosave(){
- if(mode==='online')return;
+/* v3.3.2: автосейв — снимок ~1,1 МБ JSON, сериализация и запись в
+   localStorage синхронные и тормозили ход. Теперь запись откладывается
+   в простой и склеивается; при сворачивании/закрытии — сразу. */
+let _autosaveTimer=0,_autosavePending=false;
+function autosaveNow(){
+ _autosavePending=false;clearTimeout(_autosaveTimer);
+ if(mode==='online'||!started)return;
  try{localStorage.setItem('europeFrontSave',JSON.stringify(snapshot()))}catch(e){}
 }
-$('btnSave').onclick=()=>{autosave();hint(mode==='online'?'В сетевой игре состояние хранит хозяин комнаты.':'💾 Сохранено. Продолжить можно с главного экрана.')};
+function autosave(){
+ if(mode==='online')return;
+ _autosavePending=true;
+ clearTimeout(_autosaveTimer);
+ const run=()=>{if(_autosavePending)autosaveNow()};
+ if(window.requestIdleCallback)
+  _autosaveTimer=setTimeout(()=>requestIdleCallback(run,{timeout:1500}),350);
+ else _autosaveTimer=setTimeout(run,600);
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden&&_autosavePending)autosaveNow()});
+window.addEventListener('beforeunload',()=>{
+ if(_autosavePending)autosaveNow()});
+$('btnSave').onclick=()=>{autosaveNow();hint(mode==='online'?'В сетевой игре состояние хранит хозяин комнаты.':'💾 Сохранено. Продолжить можно с главного экрана.')};
 $('btnEnd').onclick=endTurn;
 $('btnMenu').onclick=()=>{if(confirm('Выйти в главное меню? Несохранённый прогресс хода может пропасть (автосейв делается каждый ход).'))location.reload()};
 
@@ -5304,11 +5647,11 @@ applyEconomy=function(){
   if(w.wonders.includes('eiffel'))c.money+=18;if(w.wonders.includes('burj'))c.money+=22;
   if(w.wonders.includes('dam'))c.steel+=6;if(w.wonders.includes('temple')&&magicOn)w.mana+=8;
   if(magicOn)w.mana=Math.min(200,w.mana+2+w.edu*0.03);
-  // нефть/золото/уран из регионов
+  // нефть/золото/уран из регионов (v3.3.2: суммы из agg(), не скан регионов)
   if(typeof W_RESOURCES!=='undefined'&&mapMode==='world'){
-   for(let i=0;i<R.length;i++)if(R[i].owner===ci&&W_RESOURCES[i]){
-    const r=W_RESOURCES[i];if(r.gold)w.gold+=r.gold*0.2;if(r.uranium)w.uranium+=r.uranium*0.15;if(r.rare)w.rare+=r.rare*0.2;if(r.diamond)c.money+=r.diamond*3;if(r.coal)c.steel+=r.coal;if(r.gas)c.money+=r.gas*2;
-   }
+   const r=agg().res&&agg().res[ci];
+   if(r){w.gold+=r.gold*0.2;w.uranium+=r.uranium*0.15;w.rare+=r.rare*0.2;
+    c.money+=r.diamond*3;c.steel+=r.coal;c.money+=r.gas*2;}
   }
   // выборы/лидер
   w.leader.approval=clamp(w.leader.approval+(w.happy-55)*0.08+(Math.random()*4-2),0,100);
@@ -5357,7 +5700,7 @@ aiCountryTurn=function(ci,queue){
  const c=C[ci],w=w3c(ci);if(!w||!countrySettlements(ci).length)return;
  if(Math.random()<0.10)w.social=clamp(w.social+(w.happy<45?6:-3),0,100);
  if(c.money>320&&Math.random()<0.16){
-  const cap=S.map((s,i)=>i).filter(i=>S[i].owner===ci).sort((a,b)=>SETTLEMENTS[b][S_TYPE]-SETTLEMENTS[a][S_TYPE])[0];
+  const cap=ownSettlements(ci).slice().sort((a,b)=>SETTLEMENTS[b][S_TYPE]-SETTLEMENTS[a][S_TYPE])[0];
   const free=COMPANIES.filter(t=>!w.companies.some(x=>x.id===t.id));
   if(free.length)applyW3(ci,{kind:'company',company:free[Math.floor(Math.random()*free.length)].id,city:cap});
  }
@@ -5365,9 +5708,10 @@ aiCountryTurn=function(ci,queue){
  if(w.space<1&&c.tier>=4&&c.money>420&&Math.random()<0.08)applyW3(ci,{kind:'spaceStage'});
  if(w.space>=1&&w.sats.length<2&&c.money>300&&Math.random()<0.08)applyW3(ci,{kind:'satellite',sat:'recon'});
  // дроны по врагам
- const enemies=[...wars].map(k=>k.split('_').map(Number)).filter(([a,b])=>a===ci||b===ci).map(([a,b])=>a===ci?b:a);
+ const enemies=enemiesOf(ci);
  if(w.drones>0&&enemies.length&&Math.random()<0.35){
-  const targets=S.map((s,i)=>i).filter(i=>enemies.includes(S[i].owner)&&SETTLEMENTS[i][S_TYPE]>=2);
+  const foeSet=new Set(enemies);
+  const targets=S.map((s,i)=>i).filter(i=>foeSet.has(S[i].owner)&&SETTLEMENTS[i][S_TYPE]>=2);
   if(targets.length)applyW3(ci,{kind:'droneStrike',city:targets[Math.floor(Math.random()*targets.length)]});
  }
  // коллективная оборона блоков
@@ -5375,7 +5719,7 @@ aiCountryTurn=function(ci,queue){
   const bloc=[...BLOCS,...W3.customBlocs].find(b=>b.id===bid);if(!bloc)continue;
   for(const m of blocMembers(bloc)){
    if(m===ci)continue;
-   const attackers=[...wars].map(k=>k.split('_').map(Number)).filter(([a,b])=>b===m).map(([a])=>a);
+   const attackers=enemiesOf(m);
    for(const atk of attackers)if(atk!==ci&&!atWar(ci,atk)&&Math.random()<0.5){
     declareWar(ci,atk);log(`🛡️ ${bloc.icon} ${bloc.name}: ${c.name} вступает в войну за союзника ${C[m].name}!`,true);
    }
@@ -5421,7 +5765,7 @@ function drawWorldOverlay(ctx,toScreen,rect,now){
     const [x,y]=toScreen(mx,my);
     if(x<0||y<0||x>rect.width||y>rect.height)continue;
     if(placed.some(b=>Math.abs(b[0]-x)<26&&Math.abs(b[1]-y)<20))continue;
-    if(lastLabelBoxes.some(b=>x>b.x-4&&x<b.x+b.w+4&&y>b.y-4&&y<b.y+b.h+4))continue;
+    if(labelClashAt(x-4,y-4,8,8))continue;
     placed.push([x,y]);
     ctx.font='11px system-ui';
     ctx.fillStyle='rgba(10,16,26,.55)';
@@ -5442,6 +5786,7 @@ function drawWorldOverlay(ctx,toScreen,rect,now){
     const [x,y]=toScreen(r[R_CX],r[R_CY]);
     if(x<0||y<0||x>rect.width||y>rect.height)continue;
     if(placed.some(b=>Math.abs(b[0]-x)<40&&Math.abs(b[1]-y)<26))continue;
+    if(perfOn()&&placed.length>40)continue;
     placed.push([x,y]);
     ctx.fillStyle=W3.weather[i]==='snow'?'rgba(220,236,250,.35)':'rgba(140,180,225,.30)';
     ctx.beginPath();ctx.ellipse(x,y-8,16,7,0,0,7);ctx.fill();
@@ -5462,7 +5807,7 @@ function drawWorldOverlay(ctx,toScreen,rect,now){
     ctx.font='10.5px system-ui';
     const label='⚓ '+ch.name,tw=ctx.measureText(label).width+10;
     if(placed.some(b=>Math.abs(b[0]-x)<(b[2]+tw)/2+6&&Math.abs(b[1]-y)<20))continue;
-    if(lastLabelBoxes.some(b=>x-tw/2<b.x+b.w&&x+tw/2>b.x&&y-9<b.y+b.h&&y+9>b.y))continue;
+    if(labelClashAt(x-tw/2,y-9,tw,18))continue;
     placed.push([x,y,tw]);
     ctx.fillStyle='rgba(8,30,48,.78)';
     ctx.beginPath();ctx.roundRect(x-tw/2,y-8,tw,16,6);ctx.fill();
@@ -5727,7 +6072,22 @@ function injectBattleButtons(){
 const _snapshot=snapshot;
 snapshot=function(){
  const s=_snapshot();
- s.v=5;s.mapMode=mapMode;s.magicOn=magicOn;s.W3=W3;s.neutral=NEUTRAL;
+ s.v=5;s.mapMode=mapMode;s.magicOn=magicOn;s.neutral=NEUTRAL;
+ /* v3.3.2: W3 разреженно — города только с отличиями от начальных,
+    рельсы массивами, погода/самолёты в пути не сохраняются (пересчитаются) */
+ if(W3){
+  const citiesSparse={};
+  for(let i=0;i<W3.cities.length;i++){
+   const c=W3.cities[i],t=SETTLEMENTS[i][S_TYPE];
+   const def={housing:t*2,airfield:t===3?1:0,station:t>=2?1:0,
+              epidemic:0,decon:S[i].nuked?3:0,company:null,wonder:null};
+   let diff=Object.keys(c).length!==Object.keys(def).length;
+   if(!diff)for(const k in def)if(c[k]!==def[k]){diff=true;break}
+   if(diff)citiesSparse[i]={...c};
+  }
+  s.W3={...W3,cities:undefined,citiesSparse,weather:{},planesFly:[],
+    rails:(W3.rails||[]).map(r=>[r.a,r.b,r.built?1:0,r.disabledUntil||0])};
+ }else s.W3=W3;
  return s;
 };
 const _restore=restore;
@@ -5735,7 +6095,20 @@ restore=function(snap){
  setDataset(snap.mapMode||'europe');
  magicOn=snap.magicOn!==false;
  _restore(snap);
- if(snap.W3){W3=snap.W3;ensureNeutral()}else{initW3();ensureNeutral()}
+ if(snap.W3){
+  W3=snap.W3;
+  if(W3.citiesSparse&&!W3.cities){
+   W3.cities=S.map((st,i)=>{
+    const t=SETTLEMENTS[i][S_TYPE];
+    return W3.citiesSparse[i]||{housing:t*2,airfield:t===3?1:0,
+      station:t>=2?1:0,epidemic:0,decon:st.nuked?3:0,company:null,wonder:null};
+   });
+   delete W3.citiesSparse;
+  }
+  if(Array.isArray(W3.rails)&&W3.rails.length&&Array.isArray(W3.rails[0]))
+   W3.rails=W3.rails.map(r=>({a:r[0],b:r[1],built:r[2],disabledUntil:r[3]||0}));
+  ensureNeutral();
+ }else{initW3();ensureNeutral()}
  buildMap();paintMap();renderSelCardReset();
 };
 function saveSlots(){try{return JSON.parse(localStorage.getItem('mf_slots')||'{}')}catch(e){return{}}}
@@ -5836,8 +6209,15 @@ function openSettingsPanel(){
   onchange="setVolumeUI(this.value/100)">
  <div class="row"><label><input type="checkbox" id="setMagic" ${magicOn?'checked':''}> ✨ Магия включена</label>
  <button onclick="magicOn=document.getElementById('setMagic').checked;try{localStorage.setItem('mf_magic',magicOn?'1':'0')}catch(e){};hint(magicOn?'✨ Магия включена':'Магия выключена')">Применить</button></div>
+ <h3>⚡ Скорость</h3>
+ <div class="row"><select id="setPerf" style="flex:1">
+  <option value="auto" ${perfMode==='auto'?'selected':''}>Быстрый режим: авто</option>
+  <option value="on" ${perfMode==='on'?'selected':''}>Быстрый режим: включён</option>
+  <option value="off" ${perfMode==='off'?'selected':''}>Быстрый режим: выключен</option></select>
+ <button onclick="setPerfMode(document.getElementById('setPerf').value);openSettingsPanel()">Применить</button></div>
+ <p class="small">Быстрый режим облегчает карту и анимации на слабых телефонах. «Авто» включает его сам, если игра тормозит.</p>
  <hr>
- <p class="small" style="text-align:center" onclick="adminTap()">🌍 МИРОФРОНТ: ЭПОХА ДЕРЖАВ · версия 3.3.1<br>Вся планета: страны, блоки, дроны, космос и магия.</p>`);
+ <p class="small" style="text-align:center" onclick="adminTap()">🌍 МИРОФРОНТ: ЭПОХА ДЕРЖАВ · версия 3.3.2<br>Вся планета: страны, блоки, дроны, космос и магия.</p>`);
 }
 function adminTap(){
  adminTaps++;
@@ -5931,7 +6311,7 @@ checkEnd=function(){
  if(gameOver||!started)return;
  for(const h of humans){
   const mine=countrySettlements(h.country).length;
-  const caps=S.filter((s,i)=>s.owner===h.country&&SETTLEMENTS[i][S_TYPE]===3).length;
+  const caps=countryCaps(h.country);
   if(mine/S.length>=0.25||caps>=25){
    gameOver=true;
    showPanel('🏆 Победа!',`<p><b>${h.name}</b> (${C[h.country].flag} ${C[h.country].name}) стал властью планеты за ${turn} ходов: ${mine} населённых пунктов и ${caps} столиц.</p><div class="row"><button class="primary" onclick="location.reload()">Новая игра</button></div>`);
@@ -5949,7 +6329,7 @@ updateTop=function(){
  const el=$('goalBox');
  if(el&&mapMode==='world'&&C.length){
   const p=player(),mine=countrySettlements(p).length;
-  const caps=S.filter((s,i)=>SETTLEMENTS[i][S_TYPE]===3&&s.owner===p).length;
+  const caps=countryCaps(p);
   el.innerHTML=`Цель: 25% пунктов мира или 25 столиц.<br>У тебя: <b>${mine}</b> из ${S.length} (${(mine/S.length*100).toFixed(1)}%), столиц: <b>${caps}</b>.`;
  }
 };
@@ -8073,6 +8453,9 @@ function translateNode(node){
  if(node.nodeType!==1)return;
  const tag=node.tagName;
  if(tag==='SCRIPT'||tag==='STYLE'||tag==='TEXTAREA')return;
+ /* v3.3.2: SVG-карта (10+ тыс. узлов) не переводится обходом: подписи
+    городов ставит v32-lang по индексу, бейджи — цифры */
+ if(node.id==='map')return;
  for(const attr of['title','placeholder']){
   if(node.hasAttribute&&node.hasAttribute(attr)){
    let store=origAttr.get(node);if(!store){store={};origAttr.set(node,store)}
@@ -8096,10 +8479,39 @@ function translateAll(){
  translating=false;
 }
 let moTimer=0;
+const pendingRoots=new Set();
+function inMap(node){
+ let n=node;
+ while(n){if(n.id==='map')return true;n=n.parentNode}
+ return false;
+}
 try{
  const mo=new MutationObserver(muts=>{
   if(translating)return;
-  clearTimeout(moTimer);moTimer=setTimeout(translateAll,30);
+  /* v3.3.2: переводим только изменившиеся поддеревья, а не весь body
+     (раньше любая строка журнала/бейдж запускала обход 12 тыс. узлов) */
+  let any=false;
+  for(const m of muts){
+   if(m.type==='characterData'){
+    if(!inMap(m.target)){pendingRoots.add(m.target);any=true}
+   }else if(m.addedNodes){
+    for(const node of m.addedNodes)
+     if(!inMap(node)){pendingRoots.add(node);any=true}
+   }else if(m.type==='attributes'&&!inMap(m.target)){
+    pendingRoots.add(m.target);any=true;
+   }
+  }
+  if(!any)return;
+  clearTimeout(moTimer);
+  moTimer=setTimeout(()=>{
+   if(translating)return;
+   translating=true;
+   try{for(const root of pendingRoots)
+     if(root.isConnected!==false)translateNode(root);
+   }catch(e){}
+   pendingRoots.clear();
+   translating=false;
+  },30);
  });
  document.addEventListener('DOMContentLoaded',()=>{
   mo.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title','placeholder']});
@@ -8377,9 +8789,10 @@ function passable(i,ci,byRail){
 }
 function computeSupply(force){
  if(!W3||!S.length)return SUP;
- let h=turn+'|'+mapMode+'|';
- for(let i=0;i<S.length;i+=7)h+=S[i].owner+',';
- h+='|'+W3.rails.map(r=>(r.built?1:0)+':'+(r.disabledUntil>turn?1:0)).join(',');
+ /* v3.3.2: числовой хэш без строк — computeSupply зовут на каждую страну */
+ let h=(turn*1000003^(mapMode==='world'?7:13))|0;
+ for(let i=0;i<S.length;i+=7)h=(Math.imul(h,31)+S[i].owner+512)|0;
+ for(const r of W3.rails)h=(Math.imul(h,31)+(r.built?2:0)+(r.disabledUntil>turn?1:0))|0;
  if(!force&&!SUP.dirty&&SUP.hash===h)return SUP;
  SUP.hash=h;SUP.dirty=false;
  if(!ROAD)buildRoads();
@@ -8390,9 +8803,17 @@ function computeSupply(force){
   if(!r.built||r.disabledUntil>turn)continue;
   railAdj[r.a].push(r.b);railAdj[r.b].push(r.a);
  }
- const owners=[...new Set(S.map(s=>s.owner))].filter(o=>o!==NEUTRAL&&o>=0);
+ const byOwner=agg().byOwner;
+ const owners=[];
+ for(let o=0;o<byOwner.length;o++)
+  if(byOwner[o].length&&o!==NEUTRAL)owners.push(o);
+ /* узлы с разрушенной/вражеской линией — для причины 'rail' без скана линий */
+ const badRailNode=new Set();
+ for(const r of W3.rails)
+  if(r.disabledUntil>turn||atWar(S[r.a].owner,S[r.b].owner)){
+   badRailNode.add(r.a);badRailNode.add(r.b);}
  for(const ci of owners){
-  const mine=[];for(let i=0;i<N;i++)if(S[i].owner===ci)mine.push(i);
+  const mine=byOwner[ci];
   if(!mine.length)continue;
   const capitals=mine.filter(i=>SETTLEMENTS[i][S_TYPE]===3)
    .sort((a,b)=>SETTLEMENTS[b][S_POP]-SETTLEMENTS[a][S_POP]);
@@ -8403,9 +8824,9 @@ function computeSupply(force){
   const seen=new Set(),queue=[];
   const push=(i,byRail)=>{if(!seen.has(i)&&passable(i,ci,byRail)){seen.add(i);queue.push(i)}};
   push(capital);ports.forEach(push);
-  let portHubDone=false;
-  while(queue.length){
-   const i=queue.shift();
+  let portHubDone=false,qHead=0;
+  while(qHead<queue.length){
+   const i=queue[qHead++];
    if(isPort(i)&&S[i].owner===ci&&!blockadeAt(i,ci)&&!portHubDone){
     portHubDone=true;ports.forEach(push);
    }
@@ -8422,8 +8843,9 @@ function computeSupply(force){
   let airHubDone=false;
   const pushAir=(i)=>{if(!seenAir.has(i)&&passable(i,ci,false)){seenAir.add(i);q2.push(i)}};
   airfields.forEach(i=>{if(seen.has(i))pushAir(i)});
-  while(q2.length){
-   const i=q2.shift();
+  let q2Head=0;
+  while(q2Head<q2.length){
+   const i=q2[q2Head++];
    if(W3.cities[i]&&W3.cities[i].airfield>0&&S[i].owner===ci&&!airHubDone){
     airHubDone=true;airfields.forEach(pushAir);
    }
@@ -8436,7 +8858,7 @@ function computeSupply(force){
    }else{
     SUP.level[i]=0;
     if(isPort(i)&&blockadeAt(i,ci))SUP.why[i]='blockade';
-    else if(W3.rails.some(r=>(r.a===i||r.b===i)&&(r.disabledUntil>turn||S[r.a].owner!==ci&&atWar(ci,S[r.a].owner)||S[r.b].owner!==ci&&atWar(ci,S[r.b].owner))))SUP.why[i]='rail';
+    else if(badRailNode.has(i))SUP.why[i]='rail';
     else SUP.why[i]='iso';
    }
   }
@@ -8447,8 +8869,8 @@ function computeSupply(force){
  return SUP;
 }
 function supplyLevel(i){computeSupply();return SUP.level?SUP.level[i]:2}
-function cutCities(ci){computeSupply();return S.map((s,i)=>i).filter(i=>S[i].owner===ci&&SUP.level[i]===0)}
-function partCities(ci){computeSupply();return S.map((s,i)=>i).filter(i=>S[i].owner===ci&&SUP.level[i]===1)}
+function cutCities(ci){computeSupply();return ownSettlements(ci).filter(i=>SUP.level[i]===0)}
+function partCities(ci){computeSupply();return ownSettlements(ci).filter(i=>SUP.level[i]===1)}
 
 /* --- экономика зависит от снабжения --- */
 const _countryIncome=countryIncome;
@@ -8688,23 +9110,25 @@ aiCountryTurn=function(ci,queue){
  const need=[...cut,...part].filter(i=>W3.cities[i].station>0);
  if(need.length&&c.money>220&&Math.random()<0.5){
   const to=need[0];
-  const from=S.map((s,i)=>i).filter(i=>S[i].owner===ci&&i!==to
+  const from=ownSettlements(ci).filter(i=>i!==to
     &&W3.cities[i].station>0&&SUP.level[i]===2)
    .sort((a,b)=>settleDist(a,to)-settleDist(b,to))[0];
   if(from!==undefined)applyW3(ci,{kind:'railBuild',from,to});
  }
  /* гарнизоны в узлах */
  if(c.money>120&&c.man>4&&Math.random()<0.4){
-  const hubs=S.map((s,i)=>i).filter(i=>S[i].owner===ci&&W3.cities[i].station>0
-   &&W3.rails.filter(r=>r.a===i||r.b===i).length>=2);
+  const railDeg={};
+  for(const r of W3.rails){railDeg[r.a]=(railDeg[r.a]||0)+1;railDeg[r.b]=(railDeg[r.b]||0)+1}
+  const hubs=ownSettlements(ci).filter(i=>W3.cities[i].station>0
+   &&(railDeg[i]||0)>=2);
   if(hubs.length)_applyRecruit31(ci,hubs[Math.floor(Math.random()*hubs.length)],1);
  }
  /* резать линии врага */
- const enemies=[...wars].map(k=>k.split('_').map(Number))
-  .filter(([a,b])=>a===ci||b===ci).map(([a,b])=>a===ci?b:a);
+ const enemies=enemiesOf(ci);
  if(enemies.length&&c.money>140&&Math.random()<0.22){
-  const hubs=S.map((s,i)=>i).filter(i=>enemies.includes(S[i].owner)
-   &&W3.rails.some(r=>r.built&&(r.a===i||r.b===i)));
+  const foeSet=new Set(enemies),railNodes=new Set();
+  for(const r of W3.rails)if(r.built){railNodes.add(r.a);railNodes.add(r.b)}
+  const hubs=S.map((s,i)=>i).filter(i=>foeSet.has(S[i].owner)&&railNodes.has(i));
   if(hubs.length)applyW3(ci,{kind:'railSabotage',
    city:hubs[Math.floor(Math.random()*hubs.length)]});
  }
@@ -8975,9 +9399,21 @@ function buildLandIndex(){
  });
  landIdx={grid,polys,cell};landIdxMode=mapMode;
 }
+/* v3.3.2: мемоизация isLand по квантованной сетке — построение графов
+   и проверка отрезков зовут её сотни тысяч раз */
+const _isLandCache=new Map();
 function isLand(x,y){
- if(!landIdx||landIdxMode!==mapMode)buildLandIndex();
+ if(!landIdx||landIdxMode!==mapMode){buildLandIndex();_isLandCache.clear()}
  if(mapMode==='world')x=((x%7200)+7200)%7200;
+ const ck=Math.round(x/2)+'_'+Math.round(y/2);
+ const cached=_isLandCache.get(ck);
+ if(cached!==undefined)return cached;
+ const out=isLandRaw(x,y);
+ if(_isLandCache.size>250000)_isLandCache.clear();
+ _isLandCache.set(ck,out);
+ return out;
+}
+function isLandRaw(x,y){
  const cand=landIdx.grid.get(Math.floor(x/landIdx.cell)+'_'+Math.floor(y/landIdx.cell));
  if(!cand)return false;
  for(const idx of cand){
@@ -9046,10 +9482,23 @@ function repairPath(p,q,water,depth){
  if(!right)return null;
  return left.slice(0,-1).concat(right);
 }
-function pathLength(pts){
- let L=0;for(let i=1;i<pts.length;i++)L+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
- return L;
+/* v3.3.2: длина и габариты пути кэшируются по массиву точек —
+   отрисовка зовёт их на каждый кадр для поездов/кораблей/конвоев */
+const _pathMeta=new WeakMap();
+function pathMeta(pts){
+ let m=_pathMeta.get(pts);
+ if(m)return m;
+ let L=0,x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
+ for(let i=0;i<pts.length;i++){
+  const x=pts[i][0],y=pts[i][1];
+  if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+  if(i)L+=Math.hypot(x-pts[i-1][0],y-pts[i-1][1]);
+ }
+ m={length:L,bbox:[x0,y0,x1,y1]};
+ _pathMeta.set(pts,m);
+ return m;
 }
+function pathLength(pts){return pathMeta(pts).length}
 function pointAlong(pts,dist){
  let acc=0;
  for(let i=1;i<pts.length;i++){
@@ -9769,16 +10218,16 @@ aiCountryTurn=function(ci,queue){
  _aiCountryTurn32(ci,queue);
  try{
   if(ci===NEUTRAL||!W3||!countrySettlements(ci).length)return;
-  const c=C[ci],enemies=[...wars].map(k=>k.split('_').map(Number))
-   .filter(([a,b])=>a===ci||b===ci).map(([a,b])=>a===ci?b:a);
+  const c=C[ci],enemies=enemiesOf(ci);
   if(c.tier>=4&&c.money>750&&!hasLongRange(ci)&&Math.random()<0.02)
    applyLongRangeTech(ci);
   if(!enemies.length)return;
   const w=w3c(ci);
   if(c.money>520&&w&&w.planes>=2&&Math.random()<0.025){
-   const from=S.map((s,i)=>i).filter(i=>S[i].owner===ci&&W3.cities[i].airfield&&S[i].gar>=6)
+   const from=ownSettlements(ci).filter(i=>W3.cities[i].airfield&&S[i].gar>=6)
     .sort((a,b)=>S[b].gar-S[a].gar)[0];
-   const targets=S.map((s,i)=>i).filter(i=>enemies.includes(S[i].owner)&&SETTLEMENTS[i][S_TYPE]>=2)
+   const foeSet=new Set(enemies);
+   const targets=S.map((s,i)=>i).filter(i=>foeSet.has(S[i].owner)&&SETTLEMENTS[i][S_TYPE]>=2)
     .sort((a,b)=>SETTLEMENTS[b][S_POP]-SETTLEMENTS[a][S_POP]).slice(0,6);
    if(from!==undefined&&targets.length){
     const to=targets[Math.floor(Math.random()*targets.length)];
@@ -9789,7 +10238,7 @@ aiCountryTurn=function(ci,queue){
   if(c.money>480&&Math.random()<0.035){
    let f=fleets.find(x=>x.owner===ci&&!x.atSea&&(x.ships.transport||0)>0&&S[x.at].owner===ci);
    if(!f){
-    const port=S.map((s,i)=>i).filter(i=>S[i].owner===ci&&isPort(i)&&S[i].gar>=5)
+    const port=ownSettlements(ci).filter(i=>isPort(i)&&S[i].gar>=5)
      .sort((a,b)=>S[b].gar-S[a].gar)[0];
     if(port!==undefined&&c.steel>30&&c.oil>16){
      applyBuildShip(ci,port,'transport');applyBuildShip(ci,port,'destroyer');
@@ -9799,7 +10248,8 @@ aiCountryTurn=function(ci,queue){
    if(f){
     if(f.cargo===0)applyFleetLoad(ci,f.id,99);
     if(f.cargo>=2){
-     const targets=S.map((s,i)=>i).filter(i=>enemies.includes(S[i].owner)&&isPort(i))
+     const foeSet2=new Set(enemies);
+     const targets=S.map((s,i)=>i).filter(i=>foeSet2.has(S[i].owner)&&isPort(i))
       .sort((a,b)=>settleDist(f.at,a)-settleDist(f.at,b));
      const far=targets.filter(i=>settleDist(f.at,i)>460*SC());
      const to=(far.length?far:targets)[0];
@@ -9826,10 +10276,18 @@ setDataset=function(m){
 
 /* --- отрисовка: всё движется по маршрутам --- */
 function drawPathLine(ctx,toScreen,pts,style,width,dash,offset){
+ /* v3.3.2: копии у края мира рисуем только если они попадают в кадр */
+ const bb=pathMeta(pts).bbox;
+ const shifts=[];
+ for(const sh of (mapMode==='world'?[-7200,0,7200]:[0])){
+  if(bb[2]+sh<view.x-60||bb[0]+sh>view.x+view.w+60
+     ||bb[3]<view.y-60||bb[1]>view.y+view.h+60)continue;
+  shifts.push(sh);
+ }
+ if(!shifts.length)return;
  ctx.save();
  ctx.strokeStyle=style;ctx.lineWidth=width||2;
  if(dash){ctx.setLineDash(dash);ctx.lineDashOffset=offset||0}
- const shifts=mapMode==='world'?[-7200,0,7200]:[0];
  for(const sh of shifts){
   ctx.beginPath();
   pts.forEach((p,k)=>{
@@ -9851,6 +10309,7 @@ function drawIcon(ctx,toScreen,rect,x,y,txt,label){
  if(label){ctx.font='bold 10px system-ui';ctx.fillStyle='#fff';ctx.fillText(label,sx,sy-14)}
 }
 const railPathCache=new Map();
+let _dummyRails=null;
 function railPath(r){
  const key=mapMode+'_'+r.a+'_'+r.b;
  if(railPathCache.has(key))return railPathCache.get(key);
@@ -9873,7 +10332,11 @@ drawTradeRoutes=function(ctx,toScreen,rect,now){
  const savedRails=W3.rails,savedRoutes=routes,savedArmies=W3.armies,
   savedShips=W3.shipsSail,savedFleets=fleets;
  const dummyCity=SETTLEMENTS.findIndex((s,i)=>S[i]&&S[i].owner!==player());
- W3.rails=(savedRails||[]).map(r=>({a:dummyCity,b:dummyCity,built:r.built,disabledUntil:r.disabledUntil}));
+ if(!_dummyRails||_dummyRails.length!==(savedRails||[]).length)
+  _dummyRails=(savedRails||[]).map(()=>({a:0,b:0,built:false,disabledUntil:0}));
+ (savedRails||[]).forEach((r,k)=>{const d=_dummyRails[k];
+  d.a=dummyCity;d.b=dummyCity;d.built=r.built;d.disabledUntil=r.disabledUntil});
+ W3.rails=_dummyRails;
  routes=[];W3.armies=[];W3.shipsSail=[];fleets=[];
  const savedOverlay=(typeof RAIL31!=='undefined')?RAIL31.overlay:false;
  if(typeof RAIL31!=='undefined')RAIL31.overlay=false;
@@ -10113,8 +10576,13 @@ function wire32(){
   btn.onclick=()=>{if(started)openOpsPanel()};
   mb.appendChild(btn);
  }
- /* прогреть графы в фоне, чтобы первый клик не тормозил */
- setTimeout(()=>{try{ensureSea();ensureLand()}catch(e){}},1500);
+ /* прогреть графы в фоне, чтобы первый клик не тормозил: только в
+    настоящем простое и без форса по таймеру — иначе прогрев сам
+    становится зависанием посреди жеста (v3.3.2) */
+ const idle=fn=>{if(window.requestIdleCallback)requestIdleCallback(fn);
+   else setTimeout(fn,2500)};
+ idle(()=>{try{ensureSea()}catch(e){}
+   idle(()=>{try{ensureLand()}catch(e){}})});
 }
 document.addEventListener('DOMContentLoaded',()=>setTimeout(wire32,0));
 window.V32={
@@ -10828,7 +11296,7 @@ function ensureMyth(){
 }
 function mc(ci){const m=ensureMyth();return m?m.countries[ci]:null}
 function templesOf(ci){const m=ensureMyth();if(!m)return 0;let n=0;
- S.forEach((s,i)=>{if(s.owner===ci&&m.cities[i]&&m.cities[i].temple)n+=m.cities[i].temple});return n}
+ for(const i of ownSettlements(ci))if(m.cities[i]&&m.cities[i].temple)n+=m.cities[i].temple;return n}
 function mythAction(a){
  const p=player();
  if(mode==='online'&&!NET.isHost){NET.sendAction({kind:'myth',action:a});hint('…');return true}
@@ -10931,7 +11399,7 @@ applyEconomy=function(){
   if(!w||!st||!countrySettlements(ci).length)continue;
   const temples=templesOf(ci);
   let faithInc=2+temples*4+Math.round(c.pop*0.15);
-  S.forEach((s,i)=>{if(s.owner!==ci||!m.cities[i])return;const b=m.cities[i];
+  ownSettlements(ci).forEach(i=>{const s=S[i];if(!m.cities[i])return;const b=m.cities[i];
    if(b.oracle)faithInc+=b.oracle*3;
    if(b.agora)c.money+=b.agora*8;
    if(b.gymnasium)c.man+=b.gymnasium*2;
@@ -10942,7 +11410,7 @@ applyEconomy=function(){
   if(st.wonders.includes('parthenon')){faithInc+=6;w.edu=clamp(w.edu+0.4,0,100)}
   if(st.wonders.includes('colossus'))c.money+=20;
   st.faith=Math.min(400,st.faith+faithInc);
-  const ports=S.filter((s,i)=>s.owner===ci&&isPort(i)).length;
+  const ports=ownSettlements(ci).filter(i=>isPort(i)).length;
   switch(st.god){
    case 'zeus':w.mana=Math.min(200,w.mana+4);st.faith+=2;break;
    case 'athena':w.edu=clamp(w.edu+0.5,0,100);w.sci+=0.3;break;
@@ -10975,7 +11443,7 @@ aiCountryTurn=function(ci,queue){
  if(!mythOn||!W3||ci===NEUTRAL)return;
  const st=mc(ci),c=C[ci];if(!st||!countrySettlements(ci).length)return;
  if(Math.random()<0.10&&templesOf(ci)<2){
-  const cap=S.map((s,i)=>i).filter(i=>S[i].owner===ci)
+  const cap=ownSettlements(ci).slice()
    .sort((a,b)=>SETTLEMENTS[b][S_TYPE]-SETTLEMENTS[a][S_TYPE])[0];
   if(cap!==undefined)applyMyth(ci,{kind:'build',build:'temple',city:cap});
  }
@@ -11614,6 +12082,25 @@ function curLang() {
 
 /* ---------- extra dictionary [ru, en, uk, fr] ---------- */
 var EXTRA = [
+/* v3.3.2: быстрый режим в настройках */
+['Быстрый режим облегчает карту и анимации на слабых телефонах. «Авто» включает его сам, если игра тормозит.',
+ 'Fast mode lightens the map and animations on weaker phones. “Auto” turns it on by itself if the game lags.',
+ 'Швидкий режим полегшує карту й анімації на слабких телефонах. «Авто» вмикає його сам, якщо гра гальмує.',
+ 'Le mode rapide allège la carte et les animations sur les téléphones faibles. « Auto » l’active tout seul si le jeu rame.'],
+['Быстрый режим: авто','Fast mode: auto','Швидкий режим: авто','Mode rapide : auto'],
+['Быстрый режим: включён','Fast mode: on','Швидкий режим: увімкнено','Mode rapide : activé'],
+['Быстрый режим: выключен','Fast mode: off','Швидкий режим: вимкнено','Mode rapide : désactivé'],
+['Быстрый режим','Fast mode','Швидкий режим','Mode rapide'],
+['Ход соперников…','Rivals are moving…','Хід суперників…','Tour des rivaux…'],
+['⚡ Включён быстрый режим, чтобы игра не тормозила. Отключить можно в настройках.',
+ '⚡ Fast mode is on so the game does not lag. You can turn it off in settings.',
+ '⚡ Увімкнено швидкий режим, щоб гра не гальмувала. Вимкнути можна в налаштуваннях.',
+ '⚡ Mode rapide activé pour que le jeu ne rame pas. Vous pouvez le désactiver dans les paramètres.'],
+['Скорость','Speed','Швидкість','Vitesse'],
+['Рядом нет твоего гарнизона из 2+ дружин — подтяни войска ближе (набери дружин в ближайшем своём городе).',
+ 'There is no garrison of yours with 2+ warbands nearby — bring troops closer (recruit warbands in your nearest city).',
+ 'Поруч немає твого гарнізону з 2+ дружин — підтягни війська ближче (набери дружин у найближчому своєму місті).',
+ 'Aucune de vos garnisons de 2+ troupes n’est à proximité — rapprochez des troupes (recrutez des troupes dans votre ville la plus proche).'],
 ['Железные дороги и снабжение…','Railways and supply…','Залізниці та постачання…','Chemins de fer et ravitaillement…'],
 ['Железные дороги и снабжение','Railways and supply','Залізниці та постачання','Chemins de fer et ravitaillement'],
 ['железные дороги','railways','залізниці','chemins de fer'],
@@ -12384,22 +12871,32 @@ function scheduleRepair() {
   repairTimer = setTimeout(function () { lastSweepAt = Date.now(); sweep(); }, wait);
 }
 try {
+  var inMap = function (node) {
+    var n = node;
+    while (n) { if (n.id === 'map') return true; n = n.parentNode; }
+    return false;
+  };
   var mo = new MutationObserver(function (muts) {
     var lang = curLang();
+    var relevant = false;
     muts.forEach(function (m) {
+      /* v3.3.2: мутации SVG-карты (бейджи, подписи) перевод не запускают */
+      if (inMap(m.target)) return;
+      relevant = true;
       if (m.type === 'characterData') {
         if (m.target.nodeValue !== appliedText.get(m.target) &&
             needsWork(m.target.nodeValue, lang))
           translateTextNode(m.target, lang);
       } else if (m.addedNodes) {
         m.addedNodes.forEach(function (node) {
+          if (inMap(node)) return;
           if (node.nodeType === 1) translateScope(node);
           else if (node.nodeType === 3 && needsWork(node.nodeValue, lang))
             translateTextNode(node, lang);
         });
       }
     });
-    scheduleRepair();
+    if (relevant) scheduleRepair();
   });
   var startMo = function () {
     mo.observe(document.body, {childList: true, subtree: true, characterData: true,
@@ -12423,6 +12920,58 @@ window.trText = function (s) { return repair(tr32(s), curLang()); };
 window.MF_V32 = {tr32: tr32, sweep: sweep, fixLabels: fixLabels, curLang: curLang,
   counts: {extra: EXTRA.length, frags: FRAGS.length,
     namesEn: NAME.en.size, namesUk: NAME.uk.size, namesFr: NAME.fr.size}};
+})();
+
+/* ===== МИРОФРОНТ v3.3.2: автоопределение слабого устройства =====
+   Если кадры в игре заметно проседают, быстрый режим включается сам
+   (только в режиме «авто»; ручной выбор в настройках не трогаем). */
+(function () {
+'use strict';
+try {
+  if (localStorage.getItem('mf_perf_auto') === '1' && perfMode === 'auto') {
+    perfAutoSlow = true;
+    applyPerfClass();
+  }
+} catch (e) {}
+
+let frames = 0, slowFrames = 0, prev = 0, done = false;
+function monitor(now) {
+  if (done) return;
+  requestAnimationFrame(monitor);
+  if (typeof started === 'undefined' || !started || document.hidden) {
+    prev = now; return;
+  }
+  if (perfMode !== 'auto' || perfAutoSlow) { done = true; return; }
+  if (prev) {
+    const dt = now - prev;
+    if (dt < 250) { /* вкладка/панель не считаются */
+      frames++;
+      if (dt > 24) slowFrames++;
+    }
+  }
+  prev = now;
+  if (frames >= 300) {
+    done = true;
+    if (slowFrames / frames > 0.35) {
+      perfAutoSlow = true;
+      try { localStorage.setItem('mf_perf_auto', '1'); } catch (e) {}
+      applyPerfClass();
+      if (typeof applyView === 'function') applyView(true);
+      if (typeof hint === 'function')
+        hint('⚡ Включён быстрый режим, чтобы игра не тормозила. Отключить можно в настройках.');
+    }
+  }
+}
+if (typeof document !== 'undefined')
+  document.addEventListener('DOMContentLoaded', () =>
+    requestAnimationFrame(monitor));
+
+window.MF_PERF = {
+  get mode() { return perfMode; },
+  get on() { return perfOn(); },
+  get autoSlow() { return perfAutoSlow; },
+  setMode: setPerfMode,
+};
 })();
 
 </script>
