@@ -364,7 +364,7 @@ function agg(){
  const incM=new Float64Array(nc),incF=new Float64Array(nc),
        incS=new Float64Array(nc),incO=new Float64Array(nc);
  for(let i=0;i<S.length;i++){const s=S[i],o=s.owner;
-  if(o<0||o>=nc)continue;
+  if(!Number.isInteger(o)||o<0||o>=nc)continue;
   counts[o]++;army[o]+=s.gar;byOwner[o].push(i);
   if(SETTLEMENTS[i]&&SETTLEMENTS[i][S_TYPE]===3)caps[o]++;
   const b=s.build||{};
@@ -373,7 +373,7 @@ function agg(){
   incS[o]+=(b.port>0?1:0)+(b.factory||0)*2;
  }
  for(let i=0;i<R.length;i++){const o=R[i].owner;
-  if(o<0||o>=nc)continue;
+  if(!Number.isInteger(o)||o<0||o>=nc)continue;
   incM[o]+=REGIONS[i][R_INC];incF[o]+=REGIONS[i][R_FOOD];
   incS[o]+=REGIONS[i][R_STEEL];incO[o]+=REGIONS[i][R_OIL];
  }
@@ -383,7 +383,7 @@ function agg(){
  if(typeof W_RESOURCES!=='undefined'&&mapMode==='world'){
   res=Array.from({length:nc},()=>({gold:0,uranium:0,rare:0,diamond:0,coal:0,gas:0}));
   for(let i=0;i<R.length;i++){const o=R[i].owner,r=W_RESOURCES[i];
-   if(!r||o<0||o>=nc)continue;const t=res[o];
+   if(!r||!Number.isInteger(o)||o<0||o>=nc)continue;const t=res[o];
    t.gold+=r.gold||0;t.uranium+=r.uranium||0;t.rare+=r.rare||0;
    t.diamond+=r.diamond||0;t.coal+=r.coal||0;t.gas+=r.gas||0;}
  }
@@ -766,21 +766,21 @@ function paintMap(){
   if(!meChanged&&pc.reg[i]===key)continue;
   pc.reg[i]=key;
   const terTint=REGIONS[i][R_TER]==='mountain'?-16:REGIONS[i][R_TER]==='north'?13:REGIONS[i][R_TER]==='coast'?5:0;
-  pathEls[i].setAttribute('fill',shade(C[owner].color,(owner===me?24:-12)+terTint));
+  pathEls[i].setAttribute('fill',shade((C[owner]||{}).color||'#8a8a8a',(owner===me?24:-12)+terTint));
   pathEls[i].setAttribute('stroke',i===selRegion?'#ffd76a':'rgba(9,16,26,.62)');
  }
  for(let k=0;k<islandEls.length;k++){
   const isl=islandEls[k],owner=R[isl.reg].owner;
   if(!meChanged&&pc.isl[k]===owner)continue;
   pc.isl[k]=owner;
-  isl.el.setAttribute('fill',shade(C[owner].color,owner===me?30:-6));
+  isl.el.setAttribute('fill',shade((C[owner]||{}).color||'#8a8a8a',owner===me?30:-6));
  }
  for(let i=0;i<S.length;i++){
   const s=S[i];
   const key=s.owner*2+(i===selSettle?1:0);
   if(!meChanged&&pc.dot[i]===key)continue;
   pc.dot[i]=key;
-  dotEls[i].setAttribute('fill',s.owner===me?'#ffd76a':shade(C[s.owner].color,40));
+  dotEls[i].setAttribute('fill',s.owner===me?'#ffd76a':shade((C[s.owner]||{}).color||'#8a8a8a',40));
   dotEls[i].setAttribute('stroke',i===selSettle?'#fff':'rgba(10,16,26,.8)');
  }
  paintStacks(true);updateTop();
@@ -6217,7 +6217,7 @@ function openSettingsPanel(){
  <button onclick="setPerfMode(document.getElementById('setPerf').value);openSettingsPanel()">Применить</button></div>
  <p class="small">Быстрый режим облегчает карту и анимации на слабых телефонах. «Авто» включает его сам, если игра тормозит.</p>
  <hr>
- <p class="small" style="text-align:center" onclick="adminTap()">🌍 МИРОФРОНТ: ЭПОХА ДЕРЖАВ · версия 3.3.2<br>Вся планета: страны, блоки, дроны, космос и магия.</p>`);
+ <p class="small" style="text-align:center" onclick="adminTap()">🌍 МИРОФРОНТ: ЭПОХА ДЕРЖАВ · версия 3.4<br>Вся планета: страны, блоки, дроны, космос и магия.</p>`);
 }
 function adminTap(){
  adminTaps++;
@@ -12922,6 +12922,995 @@ window.MF_V32 = {tr32: tr32, sweep: sweep, fixLabels: fixLabels, curLang: curLan
     namesEn: NAME.en.size, namesUk: NAME.uk.size, namesFr: NAME.fr.size}};
 })();
 
+/* ============================================================================
+   МИРОФРОНТ v3.4, модуль B: смерть государств, автономии, независимость.
+   ----------------------------------------------------------------------------
+   Что делает:
+   1) Государство, потерявшее все населённые пункты, исчезает: alive=false,
+      войны/союзы/торговые пакты/эмбарго/маршруты/офферы/флоты/блоки чистятся,
+      новость в журнал (4 языка). Территория уже окрашена в цвет захватчика
+      существующей paintMap — мы только следим за владельцами.
+      Восстание/освобождение (processCities возвращает город homeOwner) или
+      scripted reviveState() возвращают государство к жизни.
+      Игрок не умирает молча: новость + hint + существующий checkEnd()
+      (панель поражения, если все люди мертвы).
+   2) Автономии внутри страны: свои города/область, имя, цвет, герб (эмблема),
+      казна, доля армии, дань (tribute %) метрополии, недовольство (unrest).
+      Панель: создать из выбранного своего города/области, переименовать,
+      сменить цвет/герб, дань, провозгласить независимость (новая полноценная
+      страна в C[], нейтральная дипломатия), перейти под управление ею
+      (старая страна уходит ИИ), реинтегрировать обратно.
+      ИИ тоже создаёт автономии и иногда доводит их до независимости.
+   3) Сеть: приказы идут существующим путём NET.sendAction({kind:'v34'}) ->
+      host NET.applyAction (как 'w3' в world3.js), состояние — в snapshot.
+   4) Сейвы: s.v34 = {autonomies, dead, seen, extra, baseCount, nextId}.
+      Старые сейвы без v34 грузятся с пустыми автономиями (миграция).
+      Новые страны (extra) НЕ кладутся в s.C сверх базового числа: restore()
+      в game.js делает Object.assign(C[i], ...) по индексам COUNTRIES+NEU и
+      упал бы на лишних; ресурсы extra лежат в s.v34.extraRes, определения —
+      в s.v34.extra, после внутреннего restore мы дописываем их в C[].
+      paintMap обёрнута страховкой: если владелец города ещё не в C[]
+      (середина restore), подставляются placeholder-страны, чтобы
+      C[owner].color не уронил отрисовку.
+
+   ПОРЯДОК ПОДКЛЮЧЕНИЯ (build.py): ПОСЛЕ game.js, i18n.js, world3.js,
+   dict-*, langfix.js, rail31.js, v32-routes.js, v32-chat.js, myth33.js,
+   trojan331.js, v32-lang.js; можно перед perf332.js. Модуль оборачивает
+   initState/applyEconomy/applyBattleResult/checkEnd/updateRegionOwners/
+   paintMap/renderSelCard/showPanel/snapshot/restore/blocMembers и
+   NET.applyAction — все обёртки вызывают оригинал и ничего не заменяют.
+   Глобалы читаются через gv(()=>X, fallback): если структуры нет, модуль
+   тихо пропускает кусок, а не падает.
+   ========================================================================== */
+(function(){
+'use strict';
+if(typeof window!=='undefined'&&window.V34)return;
+
+/* ---------- безопасный доступ к глобалам игры ---------- */
+function gv(fn,d){try{const v=fn();return v===undefined?d:v}catch(e){return d}}
+const gC =()=>gv(()=>C,[])||[];
+const gS =()=>gv(()=>S,[])||[];
+const gR =()=>gv(()=>R,[])||[];
+const gSettlements=()=>gv(()=>SETTLEMENTS,[])||[];
+const gRegions=()=>gv(()=>REGIONS,[])||[];
+const gHumans=()=>gv(()=>humans,[])||[];
+const gTurn=()=>gv(()=>turn,1)||1;
+const gMode=()=>gv(()=>mode,'solo');
+const gStarted=()=>!!gv(()=>started,false);
+const gGameOver=()=>!!gv(()=>gameOver,false);
+const neutralIdx=()=>gv(()=>NEUTRAL,-1);
+const S_NAME_I=()=>gv(()=>S_NAME,0), S_REG_I=()=>gv(()=>S_REG,1),
+      S_POP_I=()=>gv(()=>S_POP,4), S_TYPE_I=()=>gv(()=>S_TYPE,5),
+      R_NAME_I=()=>gv(()=>R_NAME,0), R_CTR_I=()=>gv(()=>R_CTR,1);
+function call(name,args){const f=gv(()=>eval(name),null);
+  if(typeof f==='function'){try{return f.apply(null,args||[])}catch(e){}}return undefined}
+function clamp34(v,a,b){v=+v||0;return v<a?a:v>b?b:v}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,
+  ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
+function cleanName(s,fallback){s=String(s||'').replace(/[<>&"']/g,'').trim().slice(0,40);
+  return s||fallback||''}
+function isHuman(ci){const f=gv(()=>isHumanCountry,null);
+  if(f)try{return !!f(ci)}catch(e){}
+  return gHumans().some(h=>h&&h.country===ci)}
+function playerCi(){const f=gv(()=>player,null);
+  if(f)try{return f()}catch(e){}
+  const h=gHumans()[gv(()=>curHuman,0)||0];return h?h.country:-1}
+function log34(t,imp){const f=gv(()=>log,null);
+  if(f)try{f(t,!!imp);return}catch(e){}
+  try{console.log('[v34]',t)}catch(e){}}
+function hint34(t){call('hint',[t])}
+function key2of(a,b){const f=gv(()=>key2,null);
+  if(f)try{return f(a,b)}catch(e){}
+  return a<b?a+'_'+b:b+'_'+a}
+function relSet(a,b,v){const r=gv(()=>eval('rel'),null);
+  if(r&&a!==b)r[key2of(a,b)]=clamp34(v,-100,100)}
+
+/* ---------- локализация: [ru,en,uk,fr], как в myth33/v32-chat ---------- */
+const LI={ru:0,en:1,uk:2,fr:3};
+function lang(){try{const l=localStorage.getItem('mf_lang');
+  return LI[l]!==undefined?l:'en'}catch(e){return 'en'}}
+const D={
+ btn:['🏳️ Автономии и государства…','🏳️ Autonomies & states…','🏳️ Автономії та держави…','🏳️ Autonomies et États…'],
+ panel:['🏳️ Автономии и новые государства','🏳️ Autonomies & new states','🏳️ Автономії та нові держави','🏳️ Autonomies et nouveaux États'],
+ howto:['Выбери на карте свой город или область, затем создай автономию: у неё своя казна и доля армии, она платит дань метрополии. Слишком высокая дань растит недовольство — автономия может провозгласить независимость сама. Независимость можно провозгласить и вручную, а потом перейти под управление новым государством.',
+  'Pick your city or region on the map, then create an autonomy: it has its own treasury and army share and pays tribute to the parent state. Too high a tribute breeds unrest — the autonomy may declare independence by itself. You can also proclaim independence manually and then switch to controlling the new state.',
+  'Обери на карті своє місто чи область і створи автономію: у неї своя скарбниця і частка армії, вона платить данину метрополії. Зависока данина ростить невдоволення — автономія може сама проголосити незалежність. Незалежність можна проголосити й вручну, а потім перейти під управління новою державою.',
+  'Choisis ta ville ou ta région sur la carte, puis crée une autonomie : elle a son trésor et sa part d’armée et paie un tribut à la métropole. Un tribut trop élevé nourrit le mécontentement — l’autonomie peut proclamer son indépendance seule. Tu peux aussi la proclamer manuellement, puis prendre le contrôle du nouvel État.'],
+ create:['Создать автономию','Create autonomy','Створити автономію','Créer une autonomie'],
+ name:['Название','Name','Назва','Nom'],
+ scopeCity:['Только этот город','This city only','Тільки це місто','Cette ville seulement'],
+ scopeRegion:['Город и вся его область','City and its whole region','Місто і вся його область','La ville et toute sa région'],
+ scopeSelRegion:['Выбранная область','Selected region','Обрана область','Région sélectionnée'],
+ tribute:['Дань метрополии','Tribute to parent','Данина метрополії','Tribut à la métropole'],
+ armyShare:['Доля армии автономии','Autonomy army share','Частка армії автономії','Part d’armée de l’autonomie'],
+ color:['Цвет','Colour','Колір','Couleur'],
+ emblem:['Герб','Emblem','Герб','Emblème'],
+ cycle:['следующий','next','наступний','suivant'],
+ selected:['Выбрано на карте','Selected on the map','Обрано на карті','Sélectionné sur la carte'],
+ nothingSel:['Сначала нажми на свой город или область на карте.','First tap one of your cities or regions on the map.','Спочатку натисни на своє місто чи область на карті.','Touche d’abord une de tes villes ou régions sur la carte.'],
+ notYours:['Это не твоя территория — автономию можно создать только на своей земле.','That is not your territory — an autonomy can only be created on your own land.','Це не твоя територія — автономію можна створити лише на своїй землі.','Ce n’est pas ton territoire — une autonomie ne se crée que sur tes terres.'],
+ mine:['Твои автономии','Your autonomies','Твої автономії','Tes autonomies'],
+ others:['Автономии других стран','Autonomies of other states','Автономії інших держав','Autonomies des autres États'],
+ none:['Пока нет.','None yet.','Поки немає.','Aucune pour l’instant.'],
+ cities:['пунктов','settlements','пунктів','localités'],
+ treasury:['казна','treasury','скарбниця','trésor'],
+ unrest:['недовольство','unrest','невдоволення','mécontentement'],
+ parent:['метрополия','parent state','метрополія','métropole'],
+ proclaim:['📣 Независимость!','📣 Independence!','📣 Незалежність!','📣 Indépendance !'],
+ switchTo:['🎮 Управлять ею','🎮 Control it','🎮 Керувати нею','🎮 La contrôler'],
+ switchParent:['🎮 Вернуться к метрополии','🎮 Back to parent state','🎮 Повернутися до метрополії','🎮 Revenir à la métropole'],
+ reintegrate:['↩️ Реинтегрировать','↩️ Reintegrate','↩️ Реінтегрувати','↩️ Réintégrer'],
+ rename:['✏️ Переименовать','✏️ Rename','✏️ Перейменувати','✏️ Renommer'],
+ independent:['независимое государство','independent state','незалежна держава','État indépendant'],
+ deadList:['Исчезнувшие государства','Vanished states','Зниклі держави','États disparus'],
+ liberate:['🕊 Освободить и возродить','🕊 Liberate & revive','🕊 Звільнити й відродити','🕊 Libérer et faire renaître'],
+ liberateHint:['у тебя {n} её родных пунктов','you hold {n} of its home settlements','у тебе {n} її рідних пунктів','tu tiens {n} de ses localités d’origine'],
+ stateDied:['💀 {f} {c} исчезло с карты: все его города и сёла захвачены.','💀 {f} {c} has vanished from the map: all its cities and villages have been captured.','💀 {f} {c} зникло з карти: усі його міста й села захоплено.','💀 {f} {c} a disparu de la carte : toutes ses villes et villages ont été capturés.'],
+ youDied:['💀 Твоё государство пало.','💀 Your state has fallen.','💀 Твоя держава пала.','💀 Ton État est tombé.'],
+ stateRevived:['🕊 {f} {c} возрождается: освобождённые города снова под его флагом!','🕊 {f} {c} is reborn: liberated cities fly its flag again!','🕊 {f} {c} відроджується: звільнені міста знову під його прапором!','🕊 {f} {c} renaît : les villes libérées portent de nouveau son drapeau !'],
+ autonomyBorn:['🏳️ В составе {p} создана автономия «{a}» ({n} пунктов, дань {t}%).','🏳️ Autonomy “{a}” created inside {p} ({n} settlements, tribute {t}%).','🏳️ У складі {p} створено автономію «{a}» ({n} пунктів, данина {t}%).','🏳️ Autonomie « {a} » créée au sein de {p} ({n} localités, tribut {t} %).'],
+ autonomyGone:['🏳️ Автономия «{a}» прекратила существование: её территория потеряна.','🏳️ Autonomy “{a}” ceased to exist: its territory was lost.','🏳️ Автономія «{a}» припинила існування: її територію втрачено.','🏳️ L’autonomie « {a} » a cessé d’exister : son territoire est perdu.'],
+ autonomyUnrest:['⚠️ Автономия «{a}» бурлит: недовольство {u}%. Снизь дань, иначе будет независимость без тебя.','⚠️ Autonomy “{a}” is seething: unrest {u}%. Lower the tribute or it will secede without you.','⚠️ Автономія «{a}» вирує: невдоволення {u}%. Знизь данину, інакше буде незалежність без тебе.','⚠️ L’autonomie « {a} » gronde : mécontentement {u} %. Baisse le tribut, sinon elle fera sécession sans toi.'],
+ independence:['📣 {f} «{a}» провозглашает независимость от {p}! Новое государство на карте мира.','📣 {f} “{a}” proclaims independence from {p}! A new state appears on the world map.','📣 {f} «{a}» проголошує незалежність від {p}! Нова держава на карті світу.','📣 {f} « {a} » proclame son indépendance vis-à-vis de {p} ! Un nouvel État sur la carte du monde.'],
+ switched:['🎮 Теперь ты управляешь государством {f} {c}. Прежняя страна — под управлением ИИ.','🎮 You now control {f} {c}. Your former state is run by the AI.','🎮 Тепер ти керуєш державою {f} {c}. Колишня країна — під управлінням ШІ.','🎮 Tu contrôles maintenant {f} {c}. Ton ancien État est dirigé par l’IA.'],
+ reintegrated:['↩️ Автономия «{a}» реинтегрирована в {p}.','↩️ Autonomy “{a}” reintegrated into {p}.','↩️ Автономію «{a}» реінтегровано до {p}.','↩️ Autonomie « {a} » réintégrée à {p}.'],
+ tributeSet:['💰 Дань автономии «{a}» теперь {t}%.','💰 Tribute of autonomy “{a}” is now {t}%.','💰 Данина автономії «{a}» тепер {t}%.','💰 Le tribut de l’autonomie « {a} » est maintenant de {t} %.'],
+ needKeepCity:['Нельзя отдать автономии все города: метрополия должна сохранить хотя бы один пункт.','You cannot give the autonomy every city: the parent state must keep at least one settlement.','Не можна віддати автономії всі міста: метрополія має зберегти хоча б один пункт.','Impossible de donner toutes les villes à l’autonomie : la métropole doit garder au moins une localité.'],
+ alreadyAutonomy:['Эти города уже входят в автономию.','Those cities already belong to an autonomy.','Ці міста вже входять до автономії.','Ces villes appartiennent déjà à une autonomie.'],
+ sentHost:['Приказ отправлен хозяину комнаты…','Order sent to the room host…','Наказ надіслано господарю кімнати…','Ordre envoyé à l’hôte du salon…'],
+ autonomySuffix:['автономия','autonomy','автономія','autonomie'],
+ openPanel:['🏳️ Автономии…','🏳️ Autonomies…','🏳️ Автономії…','🏳️ Autonomies…'],
+};
+function L(k,v){const row=D[k]||[k];let s=row[LI[lang()]]||row[0];
+  if(v)for(const x in v)s=s.split('{'+x+'}').join(v[x]);return s}
+
+const COLORS=['#c0392b','#e67e22','#f1c40f','#27ae60','#16a085','#2980b9',
+  '#8e44ad','#d6336c','#795548','#607d8b','#7cb342','#fb8c00','#5e35b1','#00897b'];
+const EMBLEMS=['🏳️','🦅','🦁','🐺','🌙','⭐','☀️','🌊','🏔️','🌲','⚔️','🛡️','👑','🔥','🌾','⚓'];
+
+/* ---------- состояние модуля (в сейве: s.v34) ---------- */
+function freshState(){return {autonomies:[],dead:{},seen:{},extra:[],
+  baseCount:0,nextId:1,suspend:false}}
+let ST=freshState();
+let scanning=false, restoring=false;
+
+function migrate(raw){
+  const st=freshState();
+  if(raw&&typeof raw==='object'){
+    if(Array.isArray(raw.autonomies))st.autonomies=raw.autonomies.filter(a=>a&&a.id);
+    if(raw.dead&&typeof raw.dead==='object')st.dead=raw.dead;
+    if(raw.seen&&typeof raw.seen==='object')st.seen=raw.seen;
+    if(Array.isArray(raw.extra))st.extra=raw.extra.filter(e=>e&&e.ci>=0);
+    st.baseCount=+raw.baseCount||0;
+    st.nextId=+raw.nextId||(st.autonomies.reduce((m,a)=>Math.max(m,a.id||0),0)+1);
+  }
+  for(const a of st.autonomies){ /* нормализация старых/чужих записей */
+    a.cities=Array.isArray(a.cities)?a.cities:[];
+    a.regions=Array.isArray(a.regions)?a.regions:[];
+    a.tribute=clamp34(a.tribute==null?20:a.tribute,0,80);
+    a.armyShare=clamp34(a.armyShare==null?0.5:a.armyShare,0.1,1);
+    a.treasury=Math.max(0,+a.treasury||0);
+    a.unrest=clamp34(a.unrest||0,0,100);
+    a.status=a.status==='independent'?'independent':'active';
+    a.name=cleanName(a.name,'Autonomy '+a.id);
+    if(!/^#[0-9a-f]{6}$/i.test(a.color||''))a.color=COLORS[a.id%COLORS.length];
+    if(!a.emblem)a.emblem=EMBLEMS[a.id%EMBLEMS.length];
+  }
+  return st;
+}
+function mirrorToW3(){const w=gv(()=>W3,null);if(w)try{w.v34=ST}catch(e){}}
+
+/* ---------- подсчёт территории ---------- */
+function ownerCounts(){
+  const S=gS(),counts={};
+  for(let i=0;i<S.length;i++){const o=S[i]&&S[i].owner;
+    if(o>=0)counts[o]=(counts[o]||0)+1}
+  return counts;
+}
+function citiesOf(ci){const S=gS(),out=[];
+  for(let i=0;i<S.length;i++)if(S[i]&&S[i].owner===ci)out.push(i);return out}
+function regionCities(ri,owner){const st=gSettlements(),S=gS(),out=[];
+  for(let i=0;i<st.length;i++)
+    if(st[i]&&st[i][S_REG_I()]===ri&&(owner===undefined||(S[i]&&S[i].owner===owner)))
+      out.push(i);
+  return out}
+
+/* placeholder-страны, чтобы paintMap/updateTop не падали на владельце,
+   которого ещё нет в C[] (середина restore с новыми государствами) */
+function ensureCountrySlots(){
+  const C=gC();if(!Array.isArray(C))return;
+  let max=-1;const S=gS(),R=gR();
+  for(let i=0;i<S.length;i++)if(S[i]&&S[i].owner>max)max=S[i].owner;
+  for(let i=0;i<R.length;i++)if(R[i]&&R[i].owner>max)max=R[i].owner;
+  const p=playerCi();if(p>max)max=p;
+  for(let i=0;i<=max;i++)if(!C[i])C[i]={code:'V34',name:'…',flag:'🏳️',color:'#8a8a8a',pop:0.01,tier:1,
+      money:0,food:0,steel:0,oil:0,man:0,alive:false,
+      tech:{nuke:0,missiles:0},counter:0,stats:{tradeEarned:0,captured:0},
+      budget:{tax:0,pact:0,routes:0,upkeep:0,raid:0,net:0},v34placeholder:true};
+  while(C.length<=max){
+    C.push({code:'V34',name:'…',flag:'🏳️',color:'#8a8a8a',pop:0.01,tier:1,
+      money:0,food:0,steel:0,oil:0,man:0,alive:false,
+      tech:{nuke:0,missiles:0},counter:0,stats:{tradeEarned:0,captured:0},
+      budget:{tax:0,pact:0,routes:0,upkeep:0,raid:0,net:0},v34placeholder:true});
+    padAuxArrays(C.length-1);
+  }
+}
+function padAuxArrays(ci){
+  const w=gv(()=>W3,null);
+  if(w&&Array.isArray(w.countries))while(w.countries.length<=ci)
+    w.countries.push({birth:1,social:30,edu:30,sci:5,happy:55,stab:60,tax:20,
+      leader:{name:'—',trait:'—',approval:50,until:gTurn()+48},research:0,
+      techs:[],mana:10,space:0,sats:[],bio:0,vaccine:0,companies:[],blocs:[],
+      gold:5,uranium:0,rare:0,drones:0,planes:0,aa:0,wonders:[],tourism:0,
+      refugees:0});
+  try{if(typeof window!=='undefined'&&window.MYTH&&window.MYTH.ensure)
+    window.MYTH.ensure()}catch(e){}
+}
+
+/* ---------- смерть и возрождение государств ---------- */
+function cleanupDead(ci){
+  const pairSets=['wars','allies','trades'];
+  for(const nm of pairSets){const set=gv(()=>eval(nm),null);
+    if(set&&set.forEach){const kill=[];
+      set.forEach(k=>{const p=String(k).split('_').map(Number);
+        if(p[0]===ci||p[1]===ci)kill.push(k)});
+      kill.forEach(k=>set.delete(k))}}
+  const emb=gv(()=>eval('embargos'),null);
+  if(emb&&emb.forEach){const kill=[];
+    emb.forEach(k=>{const p=String(k).split('>').map(Number);
+      if(p[0]===ci||p[1]===ci)kill.push(k)});
+    kill.forEach(k=>emb.delete(k))}
+  /* массивы, которые игра переприсваивает: мутируем на месте (splice),
+     чтобы не зависеть от возможности присвоить лексический глобал */
+  const filterInPlace=(nm,pred)=>{const arr=gv(()=>eval(nm),null);
+    if(Array.isArray(arr))for(let i=arr.length-1;i>=0;i--)
+      if(!pred(arr[i]))arr.splice(i,1)};
+  filterInPlace('routes',r=>!r||r.owner!==ci);
+  filterInPlace('pendingOffers',o=>!o||(o.from!==ci&&o.to!==ci));
+  filterInPlace('fleets',f=>!f||f.owner!==ci);
+  const gens=gv(()=>eval('generals'),null);
+  if(Array.isArray(gens))for(const g of gens)if(g&&g.owner===ci)g.alive=false;
+  const w=gv(()=>W3,null);
+  if(w){if(w.countries&&w.countries[ci])w.countries[ci].blocs=[];
+    if(Array.isArray(w.customBlocs)){const code=gC()[ci]&&gC()[ci].code;
+      for(const b of w.customBlocs)if(b&&Array.isArray(b.members))
+        b.members=b.members.filter(m=>m!==code&&m!==ci)}}
+  for(const nm of ['spyReady','intelUntil']){
+    const o=gv(()=>eval(nm),null);if(o)delete o[ci]}
+  /* автономии мёртвой метрополии растворяются (их города уже не её) */
+  ST.autonomies=ST.autonomies.filter(a=>a.parent!==ci||a.status==='independent');
+}
+function killState(ci,byCi,quiet){
+  const C=gC(),c=C[ci];if(!c||ci===neutralIdx())return false;
+  if(ST.dead[ci])return false;
+  ST.dead[ci]={turn:gTurn(),by:(byCi==null?-1:byCi)};
+  c.alive=false;
+  cleanupDead(ci);
+  if(!quiet){
+    log34(L('stateDied',{f:c.flag||'',c:c.name}),true);
+    if(isHuman(ci)){hint34(L('youDied'));call('checkEnd')}
+  }
+  return true;
+}
+function reviveState(ci,opts){
+  opts=opts||{};
+  const C=gC(),S=gS(),c=C[ci];if(!c||ci===neutralIdx())return false;
+  let moved=0;
+  if(Array.isArray(opts.cities))for(const i of opts.cities){
+    const s=S[i];if(!s)continue;
+    if(opts.fromCi!==undefined&&s.owner!==opts.fromCi)continue;
+    s.owner=ci;s.homeOwner=ci;s.resist=0;s.assim=60;
+    if(!(s.gar>=1))s.gar=2;moved++;
+  }
+  if(!citiesOf(ci).length&&!moved)return false; /* нечего возрождать */
+  const wasDead=!!ST.dead[ci]||c.alive===false;
+  delete ST.dead[ci];c.alive=true;
+  ST.seen[ci]=Math.max(ST.seen[ci]||0,citiesOf(ci).length);
+  c.money=Math.max(c.money||0,60);c.food=Math.max(c.food||0,30);
+  c.steel=Math.max(c.steel||0,10);c.oil=Math.max(c.oil||0,5);
+  c.man=Math.max(c.man||0,20);
+  if(!c.tech)c.tech={nuke:0,missiles:0};
+  if(!c.stats)c.stats={tradeEarned:0,captured:0};
+  /* дипломатия с чистого листа: ни войн, ни союзов; освободитель — друг */
+  const wars=gv(()=>eval('wars'),null);
+  if(wars&&wars.forEach){const kill=[];
+    wars.forEach(k=>{const p=String(k).split('_').map(Number);
+      if(p[0]===ci||p[1]===ci)kill.push(k)});
+    kill.forEach(k=>wars.delete(k))}
+  for(let x=0;x<C.length;x++)if(x!==ci)relSet(ci,x,0);
+  if(opts.fromCi!==undefined&&opts.fromCi!==ci)relSet(ci,opts.fromCi,40);
+  if(wasDead&&!opts.quiet)log34(L('stateRevived',{f:c.flag||'',c:c.name}),true);
+  call('updateRegionOwners');call('aggDirty');
+  return true;
+}
+/* главный скан: кто умер, кто воскрес (восстание/освобождение).
+   Никогда не убивает страну, которую не видели с городами: на старте
+   у части стран датасета может быть 0 пунктов — они просто dormant. */
+function scanDeaths(byCi){
+  if(scanning||restoring||ST.suspend||!gStarted()||gGameOver())return;
+  const C=gC();if(!C.length||!gS().length)return;
+  scanning=true;
+  try{
+    ensureCountrySlots();
+    const counts=ownerCounts();let changed=false;
+    for(let ci=0;ci<C.length;ci++){
+      if(ci===neutralIdx()||!C[ci]||C[ci].v34placeholder)continue;
+      const n=counts[ci]||0;
+      if(n>0){
+        if(!ST.seen[ci]||n>ST.seen[ci])ST.seen[ci]=n;
+        if(ST.dead[ci]||C[ci].alive===false){
+          if(reviveState(ci,{quiet:false}))changed=true;
+        }
+      }else if(ST.seen[ci]>0&&!ST.dead[ci]){
+        if(killState(ci,byCi,false))changed=true;
+      }else if(!ST.seen[ci]&&C[ci].alive!==false&&!isHuman(ci)){
+        C[ci].alive=false; /* dormant с рождения: без новостей и чистки */
+      }
+    }
+    /* автономии, потерявшие все города, растворяются */
+    const S=gS();
+    for(let i=ST.autonomies.length-1;i>=0;i--){
+      const a=ST.autonomies[i];
+      if(a.status!=='active')continue;
+      a.cities=a.cities.filter(x=>S[x]&&S[x].owner===a.parent);
+      if(!a.cities.length){
+        ST.autonomies.splice(i,1);changed=true;
+        log34(L('autonomyGone',{a:a.name}),isHuman(a.parent));
+      }
+    }
+    if(changed){call('aggDirty');mirrorToW3()}
+  }catch(e){}finally{scanning=false}
+}
+
+/* ---------- автономии ---------- */
+function autonomyById(id){return ST.autonomies.find(a=>a.id===+id)||null}
+function cityInAutonomy(i){return ST.autonomies.some(a=>
+  a.status==='active'&&a.cities.includes(i))}
+function autonomyIncome(a){
+  const st=gSettlements();let gross=0;
+  for(const i of a.cities)gross+=2+((st[i]&&st[i][S_TYPE_I()])||0)*2;
+  return gross;
+}
+function createAutonomy(ci,opts){
+  opts=opts||{};
+  const C=gC(),S=gS(),parent=C[ci];
+  if(!parent||ci===neutralIdx())return 'no-parent';
+  let cities=[...new Set((opts.cities||[]).filter(i=>
+    Number.isInteger(i)&&S[i]&&S[i].owner===ci))];
+  if(!cities.length)return L('notYours');
+  if(cities.some(cityInAutonomy))return L('alreadyAutonomy');
+  const total=citiesOf(ci).length;
+  if(cities.length>=total)return L('needKeepCity');
+  const st=gSettlements(),regs=gRegions();
+  const regions=[...new Set(cities.map(i=>st[i]&&st[i][S_REG_I()]))]
+    .filter(r=>r!==undefined);
+  const capital=cities.slice().sort((x,y)=>
+    ((st[y]&&st[y][S_TYPE_I()])||0)-((st[x]&&st[x][S_TYPE_I()])||0))[0];
+  const id=ST.nextId++;
+  const defName=(regs[regions[0]]?regs[regions[0]][R_NAME_I()]+' ':'')+
+    L('autonomySuffix');
+  const a={id,parent:ci,status:'active',country:-1,
+    name:cleanName(opts.name,defName),
+    color:/^#[0-9a-f]{6}$/i.test(opts.color||'')?opts.color
+      :COLORS[id%COLORS.length],
+    emblem:opts.emblem||EMBLEMS[id%EMBLEMS.length],
+    cities,regions,capital,
+    tribute:clamp34(opts.tribute==null?20:opts.tribute,0,80),
+    armyShare:clamp34(opts.armyShare==null?0.5:opts.armyShare,0.1,1),
+    treasury:Math.max(0,Math.round(opts.treasury||0)),
+    unrest:clamp34(opts.unrest||10,0,100),
+    bornTurn:gTurn(),fromAI:!!opts.fromAI,warnedTurn:0};
+  ST.autonomies.push(a);
+  ST.seen[ci]=Math.max(ST.seen[ci]||0,total);
+  log34(L('autonomyBorn',{p:parent.name,a:a.name,n:cities.length,
+    t:a.tribute}),isHuman(ci)||cities.length>=4);
+  mirrorToW3();
+  return a;
+}
+function proclaimIndependence(id,opts){
+  opts=opts||{};
+  const a=autonomyById(id);if(!a||a.status!=='active')return 'no-autonomy';
+  const C=gC(),S=gS(),parent=C[a.parent];
+  if(!parent)return 'no-parent';
+  a.cities=a.cities.filter(i=>S[i]&&S[i].owner===a.parent);
+  if(!a.cities.length)return L('autonomyGone',{a:a.name});
+  const parentTotal=citiesOf(a.parent).length;
+  if(a.cities.length>=parentTotal&&!opts.allowParentDeath)
+    return L('needKeepCity');
+  if(ST.extra.length>=60)return 'too-many-states';
+  if(!ST.baseCount)ST.baseCount=C.length;
+  const st=gSettlements();
+  const pop=Math.max(0.01,a.cities.reduce((sum,i)=>
+    sum+((st[i]&&st[i][S_POP_I()])||0),0)/1000);
+  const share=a.cities.length/Math.max(1,parentTotal);
+  const ci=C.length;
+  const code='A'+String(a.id).padStart(3,'0');
+  const nc={code,name:a.name,flag:a.emblem,color:a.color,pop,
+    tier:a.cities.length>=10?3:a.cities.length>=4?2:1,
+    money:Math.round(30+a.treasury+(parent.money||0)*share*0.5),
+    food:Math.round(20+(parent.food||0)*share),
+    steel:Math.round(8+(parent.steel||0)*share),
+    oil:Math.round(4+(parent.oil||0)*share),
+    man:Math.max(10,Math.round((parent.man||0)*share*a.armyShare)),
+    alive:true,tech:{nuke:0,missiles:0},counter:0,
+    stats:{tradeEarned:0,captured:0},
+    budget:{tax:0,pact:0,routes:0,upkeep:0,raid:0,net:0},
+    v34born:{autonomyId:a.id,parent:a.parent,turn:gTurn()}};
+  parent.money=Math.max(0,Math.round((parent.money||0)*(1-share*0.5)));
+  parent.man=Math.max(0,Math.round((parent.man||0)*(1-share*a.armyShare)));
+  C.push(nc);padAuxArrays(ci);
+  ST.extra.push({ci,code,name:a.name,flag:a.emblem,color:a.color,pop,
+    tier:nc.tier,parent:a.parent,autonomyId:a.id,bornTurn:gTurn()});
+  /* города переходят; доля армии: часть гарнизонов возвращается метрополии */
+  let returned=0;
+  for(const i of a.cities){
+    const s=S[i];s.owner=ci;s.homeOwner=ci;s.resist=0;s.assim=100;
+    const keep=Math.max(1,Math.ceil((s.gar||1)*a.armyShare));
+    returned+=Math.max(0,(s.gar||0)-keep);s.gar=keep;
+  }
+  const parentCap=citiesOf(a.parent).sort((x,y)=>
+    ((st[y]&&st[y][S_TYPE_I()])||0)-((st[x]&&st[x][S_TYPE_I()])||0))[0];
+  if(parentCap!==undefined&&returned>0)
+    S[parentCap].gar=(S[parentCap].gar||0)+returned;
+  /* нейтральная дипломатия; с метрополией — тёплая, без войны и союзов */
+  for(let x=0;x<C.length;x++)if(x!==ci)relSet(ci,x,x===a.parent?35:0);
+  a.status='independent';a.country=ci;a.treasury=0;
+  ST.seen[ci]=a.cities.length;
+  log34(L('independence',{f:a.emblem,a:a.name,p:parent.name}),true);
+  call('updateRegionOwners');call('aggDirty');mirrorToW3();
+  scanDeaths(ci); /* метрополия могла остаться без городов (allowParentDeath) */
+  return ci;
+}
+function reintegrate(id){
+  const a=autonomyById(id);if(!a||a.status!=='active')return 'no-autonomy';
+  const C=gC(),parent=C[a.parent];
+  if(parent)parent.money=(parent.money||0)+Math.round(a.treasury);
+  ST.autonomies=ST.autonomies.filter(x=>x!==a);
+  log34(L('reintegrated',{a:a.name,p:parent?parent.name:'?'}),isHuman(a.parent));
+  mirrorToW3();return true;
+}
+function switchControl(humanIdx,toCi){
+  const C=gC(),humans=gHumans();
+  if(!C[toCi]||!humans[humanIdx])return 'no-target';
+  if(!citiesOf(toCi).length)return 'no-cities';
+  humans[humanIdx].country=toCi;
+  const netObj=gv(()=>eval('NET'),null);
+  if(netObj&&Array.isArray(netObj.players)&&netObj.players[humanIdx])
+    netObj.players[humanIdx].country=toCi;
+  delete ST.dead[toCi];C[toCi].alive=true;
+  log34(L('switched',{f:C[toCi].flag||'',c:C[toCi].name}),true);
+  call('aggDirty');call('paintMap');call('updateTop');
+  call('renderSelCardReset');call('frameCountry',[toCi]);
+  return true;
+}
+/* освободитель: вернуть мёртвому государству его родные города игрока */
+function liberate(ci,fromCi){
+  const S=gS(),cities=[];
+  for(let i=0;i<S.length;i++)
+    if(S[i]&&S[i].owner===fromCi&&S[i].homeOwner===ci)cities.push(i);
+  if(!cities.length)return 'no-home-cities';
+  if(cities.length>=citiesOf(fromCi).length)return L('needKeepCity');
+  return reviveState(ci,{cities,fromCi})?true:'revive-failed';
+}
+
+/* ---------- ход: дань, недовольство, ИИ-автономии ---------- */
+function hostOrSolo(){
+  if(gMode()!=='online')return true;
+  const netObj=gv(()=>eval('NET'),null);return !!(netObj&&netObj.isHost);
+}
+function economyTick(){
+  if(!gStarted()||gGameOver()||!hostOrSolo())return;
+  const C=gC(),S=gS();
+  for(const a of ST.autonomies.slice()){
+    if(a.status!=='active')continue;
+    const parent=C[a.parent];
+    a.cities=a.cities.filter(i=>S[i]&&S[i].owner===a.parent);
+    if(!parent||!a.cities.length)continue; /* растворение — в scanDeaths */
+    const gross=autonomyIncome(a);
+    const tributeAmt=Math.round(gross*a.tribute/100);
+    parent.money=(parent.money||0)+tributeAmt;
+    a.treasury=Math.min(2000,a.treasury+Math.max(0,gross-tributeAmt));
+    /* недовольство: дань и размер против послаблений */
+    let d=(a.tribute-25)*0.06+(a.cities.length>=6?0.4:0)-0.5
+      +(Math.random()*2-1);
+    const w=gv(()=>W3,null),wc=w&&w.countries&&w.countries[a.parent];
+    if(wc&&wc.stab<35)d+=0.8;
+    if(wc&&wc.happy<35)d+=0.6;
+    a.unrest=clamp34(a.unrest+d,0,100);
+    if(a.unrest>65&&isHuman(a.parent)&&gTurn()-a.warnedTurn>=4){
+      a.warnedTurn=gTurn();
+      log34(L('autonomyUnrest',{a:a.name,u:Math.round(a.unrest)}),true);
+    }
+    const secedeP=a.unrest>80?0.30:a.unrest>70?0.12:0;
+    if(secedeP&&Math.random()<secedeP&&
+       a.cities.length<citiesOf(a.parent).length){
+      proclaimIndependence(a.id,{});
+    }
+  }
+  aiAutonomies();
+  mirrorToW3();
+}
+function aiAutonomies(){
+  if(ST.autonomies.filter(a=>a.status==='active').length>=14)return;
+  if(Math.random()>0.35)return; /* не каждый ход вообще рассматриваем */
+  const C=gC(),counts=ownerCounts(),st=gSettlements(),regs=gRegions();
+  const cand=[];
+  for(let ci=0;ci<C.length;ci++){
+    if(ci===neutralIdx()||isHuman(ci)||!C[ci]||C[ci].v34placeholder)continue;
+    if((counts[ci]||0)<10)continue;
+    if(ST.autonomies.some(a=>a.parent===ci&&a.status==='active'))continue;
+    const w=gv(()=>W3,null),wc=w&&w.countries&&w.countries[ci];
+    const unhappy=wc&&(wc.stab<45||wc.happy<45);
+    if(unhappy||Math.random()<0.25)cand.push(ci);
+  }
+  if(!cand.length)return;
+  const ci=cand[Math.floor(Math.random()*cand.length)];
+  if(Math.random()>0.06)return; /* итоговая редкость ~ раз в десятки ходов */
+  const mine=citiesOf(ci).filter(i=>
+    st[i]&&st[i][S_TYPE_I()]>=1&&st[i][S_TYPE_I()]<=2&&!cityInAutonomy(i));
+  if(!mine.length)return;
+  const seed=mine[Math.floor(Math.random()*mine.length)];
+  const ri=st[seed][S_REG_I()];
+  let cities=regionCities(ri,ci).filter(i=>!cityInAutonomy(i));
+  if(!cities.length||cities.length>=counts[ci])cities=[seed];
+  const name=(regs[ri]?regs[ri][R_NAME_I()]+' ':'')+L('autonomySuffix');
+  createAutonomy(ci,{cities,name,fromAI:true,
+    tribute:15+Math.floor(Math.random()*25),
+    armyShare:0.4+Math.random()*0.4,unrest:35+Math.random()*30});
+}
+
+/* ---------- приказы (локально и через хоста) ---------- */
+function applyV34(ci,action,humanIdx){
+  if(!action||!action.kind)return 'bad-action';
+  const a=action.id!==undefined?autonomyById(action.id):null;
+  switch(action.kind){
+    case 'create':{
+      const r=createAutonomy(ci,action);
+      return (r&&typeof r==='object')?true:r;}
+    case 'rename':
+      if(!a||(a.parent!==ci&&a.country!==ci))return 'no-autonomy';
+      a.name=cleanName(action.name,a.name);
+      if(a.status==='independent'&&gC()[a.country])
+        gC()[a.country].name=a.name;
+      return true;
+    case 'color':
+      if(!a||(a.parent!==ci&&a.country!==ci))return 'no-autonomy';
+      a.color=COLORS[(COLORS.indexOf(a.color)+1+COLORS.length)%COLORS.length];
+      if(a.status==='independent'&&gC()[a.country])
+        gC()[a.country].color=a.color;
+      return true;
+    case 'emblem':
+      if(!a||(a.parent!==ci&&a.country!==ci))return 'no-autonomy';
+      a.emblem=EMBLEMS[(EMBLEMS.indexOf(a.emblem)+1+EMBLEMS.length)%EMBLEMS.length];
+      if(a.status==='independent'&&gC()[a.country])
+        gC()[a.country].flag=a.emblem;
+      return true;
+    case 'tribute':
+      if(!a||a.parent!==ci||a.status!=='active')return 'no-autonomy';
+      a.tribute=clamp34(action.value,0,80);
+      log34(L('tributeSet',{a:a.name,t:a.tribute}),isHuman(ci));
+      return true;
+    case 'proclaim':{
+      if(!a||a.parent!==ci)return 'no-autonomy';
+      const r=proclaimIndependence(a.id,
+        {allowParentDeath:!!action.switchTo});
+      if(typeof r!=='number')return r;
+      if(action.switchTo)return switchControl(
+        humanIdx!==undefined?humanIdx:gv(()=>curHuman,0)||0,r);
+      return true;}
+    case 'switch':{
+      /* управлять независимым государством своей автономии или обратно
+         метрополией; чужие страны так не перехватить */
+      const to=+action.to;
+      const own=ST.autonomies.some(x=>
+        (x.country===to&&x.parent===ci)||(x.parent===to&&x.country===ci));
+      if(!own)return 'not-yours';
+      return switchControl(
+        humanIdx!==undefined?humanIdx:gv(()=>curHuman,0)||0,to);}
+    case 'reintegrate':
+      if(!a||a.parent!==ci)return 'no-autonomy';
+      return reintegrate(a.id);
+    case 'liberate':
+      return liberate(+action.ci,ci);
+    default:return 'unknown';
+  }
+}
+function v34Action(action){
+  const p=playerCi();
+  if(gMode()==='online'){
+    const netObj=gv(()=>eval('NET'),null);
+    if(netObj&&!netObj.isHost){
+      netObj.sendAction({kind:'v34',action});
+      hint34(L('sentHost'));return true;
+    }
+  }
+  const ok=applyV34(p,action,gv(()=>curHuman,0)||0);
+  if(ok===true){
+    call('paintMap');call('updateTop');call('autosave');
+    if(gMode()==='online'){const netObj=gv(()=>eval('NET'),null);
+      if(netObj&&netObj.broadcastSnapshot)netObj.broadcastSnapshot()}
+  }else if(typeof ok==='string')hint34(ok);
+  return ok;
+}
+
+/* ---------- панель ---------- */
+let ui={scope:'region',colorIdx:0,emblemIdx:0,tribute:20,armyShare:50};
+function selectedTerritory(){
+  const p=playerCi(),S=gS(),st=gSettlements(),regs=gRegions();
+  const sel=gv(()=>selSettle,-1),selReg=gv(()=>selRegion,-1);
+  if(sel>=0&&S[sel])return {city:sel,region:st[sel][S_REG_I()],
+    owner:S[sel].owner,
+    label:(st[sel]?st[sel][S_NAME_I()]:'#'+sel)+
+      (regs[st[sel][S_REG_I()]]?' · '+regs[st[sel][S_REG_I()]][R_NAME_I()]:'')};
+  if(selReg>=0&&regs[selReg]){
+    const towns=regionCities(selReg);
+    return {city:-1,region:selReg,
+      owner:towns.length&&S[towns[0]]?S[towns[0]].owner:-1,
+      label:regs[selReg][R_NAME_I()]};
+  }
+  return null;
+}
+function autonomyRow(a,own){
+  const C=gC(),parent=C[a.parent];
+  const head=`<div><span style="display:inline-block;width:12px;height:12px;`+
+    `border-radius:3px;background:${esc(a.color)};vertical-align:-1px"></span> `+
+    `${esc(a.emblem)} <b>${esc(a.name)}</b> `+
+    `<span class="small">${a.cities.length} ${L('cities')} · `+
+    `${L('parent')}: ${parent?esc(parent.flag+' '+parent.name):'?'} · `+
+    `${L('tribute')} ${a.tribute}% · ${L('treasury')} 💰${Math.round(a.treasury)} · `+
+    `${L('unrest')} ${Math.round(a.unrest)}%`+
+    (a.status==='independent'?' · '+L('independent'):'')+`</span></div>`;
+  if(!own)return `<div class="card">${head}</div>`;
+  const p=playerCi();
+  let btns='';
+  if(a.status==='active'){
+    btns+=`<button onclick="V34.ui('proclaim',${a.id})">${L('proclaim')}</button>`+
+      `<button onclick="V34.ui('proclaimSwitch',${a.id})">${L('switchTo')}</button>`+
+      `<button onclick="V34.ui('reintegrate',${a.id})">${L('reintegrate')}</button>`+
+      `<button onclick="V34.ui('tributeDown',${a.id})">💰−10%</button>`+
+      `<button onclick="V34.ui('tributeUp',${a.id})">💰+10%</button>`;
+  }else if(a.country>=0&&a.country!==p){
+    btns+=`<button onclick="V34.ui('switch',${a.id})">${L('switchTo')}</button>`;
+  }else if(a.parent!==p){
+    btns+=`<button onclick="V34.ui('switchParent',${a.id})">${L('switchParent')}</button>`;
+  }
+  btns+=`<button onclick="V34.ui('rename',${a.id})">${L('rename')}</button>`+
+    `<button onclick="V34.ui('color',${a.id})">${L('color')}: ${L('cycle')}</button>`+
+    `<button onclick="V34.ui('emblem',${a.id})">${L('emblem')}: ${L('cycle')}</button>`;
+  return `<div class="card">${head}<div class="row">${btns}</div></div>`;
+}
+function openPanel(){
+  if(!gStarted())return;
+  scanDeaths();
+  const p=playerCi(),C=gC(),sel=selectedTerritory();
+  const mine=ST.autonomies.filter(a=>a.parent===p||a.country===p);
+  const others=ST.autonomies.filter(a=>a.parent!==p&&a.country!==p);
+  const deadIds=Object.keys(ST.dead).map(Number)
+    .filter(ci=>C[ci]&&ci!==neutralIdx());
+  let createHtml='';
+  if(sel&&sel.owner===p){
+    const regs=gRegions();
+    const defName=(regs[sel.region]?regs[sel.region][R_NAME_I()]+' ':'')+
+      L('autonomySuffix');
+    createHtml=`<div class="card"><b>${L('create')}</b>
+      <div class="small">${L('selected')}: ${esc(sel.label)}</div>
+      <div class="row"><input id="v34Name" style="flex:1" maxlength="40"
+        value="${esc(defName)}" aria-label="${L('name')}"></div>
+      <div class="row">
+        ${sel.city>=0?`<label class="small"><input type="radio" name="v34Scope"
+          value="city" ${ui.scope==='city'?'checked':''}> ${L('scopeCity')}</label>`:''}
+        <label class="small"><input type="radio" name="v34Scope" value="region"
+          ${ui.scope!=='city'?'checked':''}> ${sel.city>=0?L('scopeRegion'):L('scopeSelRegion')}</label>
+      </div>
+      <div class="row">
+        <button onclick="V34.ui('cycleColor')"><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${COLORS[ui.colorIdx%COLORS.length]};vertical-align:-1px"></span> ${L('color')}: ${L('cycle')}</button>
+        <button onclick="V34.ui('cycleEmblem')">${EMBLEMS[ui.emblemIdx%EMBLEMS.length]} ${L('emblem')}: ${L('cycle')}</button>
+      </div>
+      <div class="small">${L('tribute')}: <b id="v34TribVal">${ui.tribute}%</b></div>
+      <input id="v34Trib" type="range" min="0" max="80" step="5" value="${ui.tribute}"
+        style="width:100%" oninput="document.getElementById('v34TribVal').textContent=this.value+'%'">
+      <div class="small">${L('armyShare')}: <b id="v34ArmyVal">${ui.armyShare}%</b></div>
+      <input id="v34Army" type="range" min="10" max="100" step="10" value="${ui.armyShare}"
+        style="width:100%" oninput="document.getElementById('v34ArmyVal').textContent=this.value+'%'">
+      <div class="row"><button class="primary" onclick="V34.ui('create')">${L('create')}</button></div>
+    </div>`;
+  }else{
+    createHtml=`<div class="card"><b>${L('create')}</b>
+      <div class="small">${sel?L('notYours'):L('nothingSel')}</div></div>`;
+  }
+  const deadHtml=deadIds.length?`<h3>${L('deadList')}</h3>`+deadIds.map(ci=>{
+    const S=gS();let home=0;
+    for(let i=0;i<S.length;i++)
+      if(S[i]&&S[i].owner===p&&S[i].homeOwner===ci)home++;
+    return `<div class="card">💀 ${esc(C[ci].flag)} <b>${esc(C[ci].name)}</b>`+
+      (home?` <span class="small">${L('liberateHint',{n:home})}</span>
+        <div class="row"><button onclick="V34.ui('liberate',${ci})">${L('liberate')}</button></div>`:'')+
+      `</div>`}).join(''):'';
+  const html=`<div class="small">${L('howto')}</div>`+createHtml+
+    `<h3>${L('mine')}</h3>`+
+    (mine.length?mine.map(a=>autonomyRow(a,true)).join(''):
+      `<div class="small">${L('none')}</div>`)+
+    (others.length?`<h3>${L('others')}</h3>`+
+      others.map(a=>autonomyRow(a,false)).join(''):'')+deadHtml;
+  const show=gv(()=>showPanel,null);
+  if(show)show(L('panel'),html);
+}
+function uiAction(kind,id){
+  const a=id!==undefined?autonomyById(id):null;
+  const done=ok=>{if(ok===true)openPanel()};
+  switch(kind){
+    case 'cycleColor':ui.colorIdx++;openPanel();return;
+    case 'cycleEmblem':ui.emblemIdx++;openPanel();return;
+    case 'create':{
+      const sel=selectedTerritory(),p=playerCi();
+      if(!sel)return;
+      const scopeEl=typeof document!=='undefined'&&
+        document.querySelector('input[name="v34Scope"]:checked');
+      const scope=scopeEl?scopeEl.value:ui.scope;ui.scope=scope;
+      const cities=(scope==='city'&&sel.city>=0)?[sel.city]
+        :regionCities(sel.region,p);
+      const nameEl=typeof document!=='undefined'&&
+        document.getElementById('v34Name');
+      const tribEl=typeof document!=='undefined'&&
+        document.getElementById('v34Trib');
+      const armyEl=typeof document!=='undefined'&&
+        document.getElementById('v34Army');
+      ui.tribute=tribEl?+tribEl.value:ui.tribute;
+      ui.armyShare=armyEl?+armyEl.value:ui.armyShare;
+      done(v34Action({kind:'create',cities,
+        name:nameEl?nameEl.value:'',color:COLORS[ui.colorIdx%COLORS.length],
+        emblem:EMBLEMS[ui.emblemIdx%EMBLEMS.length],
+        tribute:ui.tribute,armyShare:ui.armyShare/100}));
+      return;}
+    case 'rename':{
+      if(!a)return;
+      let name=null;
+      try{name=window.prompt(L('name'),a.name)}catch(e){}
+      if(name)done(v34Action({kind:'rename',id,name}));
+      return;}
+    case 'color':done(v34Action({kind:'color',id}));return;
+    case 'emblem':done(v34Action({kind:'emblem',id}));return;
+    case 'tributeUp':if(a)done(v34Action({kind:'tribute',id,
+      value:a.tribute+10}));return;
+    case 'tributeDown':if(a)done(v34Action({kind:'tribute',id,
+      value:a.tribute-10}));return;
+    case 'proclaim':done(v34Action({kind:'proclaim',id}));return;
+    case 'proclaimSwitch':
+      if(v34Action({kind:'proclaim',id,switchTo:true})===true){
+        const ov=typeof document!=='undefined'&&
+          document.getElementById('panelOverlay');
+        if(ov)ov.style.display='none';
+      }return;
+    case 'switch':if(a&&v34Action({kind:'switch',to:a.country})===true){
+      const ov=typeof document!=='undefined'&&
+        document.getElementById('panelOverlay');
+      if(ov)ov.style.display='none';}return;
+    case 'switchParent':if(a&&v34Action({kind:'switch',to:a.parent})===true){
+      const ov=typeof document!=='undefined'&&
+        document.getElementById('panelOverlay');
+      if(ov)ov.style.display='none';}return;
+    case 'reintegrate':done(v34Action({kind:'reintegrate',id}));return;
+    case 'liberate':done(v34Action({kind:'liberate',ci:id}));return;
+  }
+}
+function injectButton(){
+  try{
+    if(typeof document==='undefined')return;
+    let btn=document.getElementById('btnV34');
+    if(!btn){
+      const anchor=document.getElementById('btnDiplo')||
+        document.getElementById('btnMyth');
+      if(!anchor||!anchor.parentNode)return;
+      btn=document.createElement('button');
+      btn.id='btnV34';btn.setAttribute('data-no-i18n','');
+      btn.onclick=openPanel;
+      const row=document.createElement('div');row.className='row';
+      row.appendChild(btn);
+      anchor.parentNode.parentNode.insertBefore(row,anchor.parentNode.nextSibling);
+    }
+    btn.textContent=L('btn');
+  }catch(e){}
+}
+
+/* ---------- обёртки существующих функций ---------- */
+function wrapFn(name,make){
+  try{
+    const orig=gv(()=>eval(name),null);
+    if(typeof orig!=='function'||orig._v34)return false;
+    const wrapped=make(orig);wrapped._v34=true;
+    eval(name+'=wrapped'); /* лексический глобал того же скрипта */
+    return true;
+  }catch(e){return false}
+}
+wrapFn('initState',orig=>function(){
+  const r=orig.apply(this,arguments);
+  ST=freshState();mirrorToW3();
+  /* зафиксировать, у кого города есть на старте; dormant — молча */
+  try{const counts=ownerCounts(),C=gC();
+    for(let ci=0;ci<C.length;ci++){
+      if(counts[ci]>0)ST.seen[ci]=counts[ci];
+      else if(ci!==neutralIdx()&&C[ci])C[ci].alive=false;
+    }}catch(e){}
+  injectButton();
+  return r;
+});
+wrapFn('updateRegionOwners',orig=>function(){
+  const r=orig.apply(this,arguments);
+  scanDeaths(); /* ловит захват, восстание-освобождение, высадку, парашют */
+  return r;
+});
+wrapFn('applyBattleResult',orig=>function(src,tgt,atkCountry){
+  const r=orig.apply(this,arguments);
+  scanDeaths(atkCountry);
+  return r;
+});
+wrapFn('applyEconomy',orig=>function(){
+  scanDeaths();
+  const r=orig.apply(this,arguments);
+  try{economyTick()}catch(e){}
+  scanDeaths();
+  return r;
+});
+wrapFn('checkEnd',orig=>function(){
+  scanDeaths();
+  return orig.apply(this,arguments);
+});
+wrapFn('paintMap',orig=>function(){
+  ensureCountrySlots();
+  return orig.apply(this,arguments);
+});
+wrapFn('renderSelCard',orig=>function(){
+  const r=orig.apply(this,arguments);
+  try{
+    const i=gv(()=>selSettle,-1),S=gS();
+    if(i>=0&&S[i]&&S[i].owner===playerCi()&&typeof document!=='undefined'){
+      const el=document.getElementById('selCard');
+      if(el&&!el.querySelector('#btnV34Card')){
+        const div=document.createElement('div');div.className='row';
+        const b=document.createElement('button');b.id='btnV34Card';
+        b.setAttribute('data-no-i18n','');b.textContent=L('openPanel');
+        b.onclick=openPanel;div.appendChild(b);el.appendChild(div);
+      }
+    }
+  }catch(e){}
+  return r;
+});
+wrapFn('showPanel',orig=>function(title,html){
+  const r=orig.apply(this,arguments);
+  try{ /* мёртвые государства убираем из таблицы дипломатии */
+    if(typeof document!=='undefined'){
+      const body=document.getElementById('panelBody');
+      if(body)body.querySelectorAll('table.diplo tr').forEach(tr=>{
+        if(/государство исчезло/.test(tr.textContent))tr.remove()});
+    }
+  }catch(e){}
+  return r;
+});
+wrapFn('blocMembers',orig=>function(bloc){
+  const ms=orig.apply(this,arguments)||[];
+  return ms.filter(ci=>!ST.dead[ci]&&gC()[ci]&&gC()[ci].alive!==false);
+});
+/* сейвы */
+wrapFn('snapshot',orig=>function(){
+  const s=orig.apply(this,arguments);
+  try{
+    const C=gC();
+    const base=ST.baseCount||C.length;
+    const extraRes={};
+    for(const e of ST.extra){
+      const c=C[e.ci];if(!c)continue;
+      extraRes[e.ci]={money:c.money,food:c.food,steel:c.steel,oil:c.oil,
+        man:c.man,budget:c.budget,tech:c.tech,counter:c.counter,
+        stats:c.stats,name:c.name,flag:c.flag,color:c.color,pop:c.pop,
+        tier:c.tier,alive:c.alive!==false&&!ST.dead[e.ci]};
+      /* определения extra синхронизируем с живым C (переименования и т.п.) */
+      e.name=c.name;e.flag=c.flag;e.color=c.color;e.pop=c.pop;e.tier=c.tier;
+    }
+    if(Array.isArray(s.C)&&s.C.length>base)s.C=s.C.slice(0,base);
+    if(s.W3&&typeof s.W3==='object')delete s.W3.v34;
+    s.v34=JSON.parse(JSON.stringify({autonomies:ST.autonomies,
+      dead:ST.dead,seen:ST.seen,extra:ST.extra,baseCount:base,
+      nextId:ST.nextId,extraRes}));
+    s.v=Math.max(s.v||0,7);
+  }catch(e){}
+  return s;
+});
+wrapFn('restore',orig=>function(snap){
+  const raw=snap&&snap.v34?snap.v34:null;
+  /* v3.4 fix: новые государства должны существовать в C[] ДО внутреннего
+     restore — он внутри вызывает buildMap->paintMap и падает на C[owner].color */
+  try{
+    if(raw&&Array.isArray(raw.extra)){
+      const C0=gC();
+      for(const e of raw.extra){
+        while(C0.length<=e.ci){C0.push(null);padAuxArrays(C0.length-1)}
+        if(!C0[e.ci]||C0[e.ci].v34placeholder)C0[e.ci]={
+          code:e.code,name:e.name,flag:e.flag,color:e.color,pop:e.pop||0.01,
+          tier:e.tier||1,money:60,food:30,steel:10,oil:5,man:20,alive:true,
+          tech:{nuke:0,missiles:0},counter:0,stats:{tradeEarned:0,captured:0},
+          budget:{tax:0,pact:0,routes:0,upkeep:0,raid:0,net:0},
+          v34born:{autonomyId:e.autonomyId,parent:e.parent,turn:e.bornTurn}};
+      }
+    }
+  }catch(e){}
+  restoring=true;
+  let r;
+  try{r=orig.apply(this,arguments)}finally{restoring=false}
+  try{
+    ST=migrate(raw); /* старый сейв без v34 -> пустые автономии */
+    const C=gC();
+    /* дописать новые государства на их индексы (placeholder уже мог
+       подставить paintMap-страховка во время внутреннего restore) */
+    for(const e of ST.extra.slice().sort((x,y)=>x.ci-y.ci)){
+      while(C.length<=e.ci){C.push(null);padAuxArrays(C.length-1)}
+      const res=(raw&&raw.extraRes&&raw.extraRes[e.ci])||{};
+      C[e.ci]={code:e.code,name:res.name||e.name,flag:res.flag||e.flag,
+        color:res.color||e.color,pop:res.pop||e.pop||0.01,
+        tier:res.tier||e.tier||1,
+        money:res.money==null?60:res.money,food:res.food==null?30:res.food,
+        steel:res.steel==null?10:res.steel,oil:res.oil==null?5:res.oil,
+        man:res.man==null?20:res.man,
+        alive:res.alive!==false&&!ST.dead[e.ci],
+        tech:res.tech||{nuke:0,missiles:0},counter:res.counter||0,
+        stats:res.stats||{tradeEarned:0,captured:0},
+        budget:res.budget||{tax:0,pact:0,routes:0,upkeep:0,raid:0,net:0},
+        v34born:{autonomyId:e.autonomyId,parent:e.parent,turn:e.bornTurn}};
+      padAuxArrays(e.ci);
+    }
+    for(let i=0;i<C.length;i++)if(!C[i]){ /* дырки от placeholder-логики */
+      C[i]={code:'V34',name:'…',flag:'🏳️',color:'#8a8a8a',pop:0.01,tier:1,
+        money:0,food:0,steel:0,oil:0,man:0,alive:false,
+        tech:{nuke:0,missiles:0},counter:0,
+        stats:{tradeEarned:0,captured:0},
+        budget:{tax:0,pact:0,routes:0,upkeep:0,raid:0,net:0},
+        v34placeholder:true};
+    }
+    /* мёртвые остаются мёртвыми (alive в базовом сейве не хранится) */
+    for(const k in ST.dead)if(C[+k])C[+k].alive=false;
+    /* seen: кто сейчас с городами — точно жив/видели */
+    const counts=ownerCounts();
+    for(const k in counts)ST.seen[k]=Math.max(ST.seen[k]||0,counts[k]);
+    mirrorToW3();injectButton();
+    call('aggDirty');call('paintMap');call('updateTop');
+  }catch(e){}
+  return r;
+});
+/* сеть: хост применяет приказы v34, как w3 в world3.js */
+try{
+  const netObj=gv(()=>eval('NET'),null);
+  if(netObj&&typeof netObj.applyAction==='function'&&!netObj.applyAction._v34){
+    const origApply=netObj.applyAction;
+    const wrapped=function(playerIdx,action){
+      if(action&&action.kind==='v34'){
+        const ci=netObj.players&&netObj.players[playerIdx]&&
+          netObj.players[playerIdx].country;
+        if(ci!==undefined&&ci>=0)applyV34(ci,action.action,playerIdx);
+        call('paintMap');call('updateTop');
+        if(netObj.broadcastSnapshot)netObj.broadcastSnapshot();
+        return;
+      }
+      return origApply.apply(this,arguments);
+    };
+    wrapped._v34=true;netObj.applyAction=wrapped;
+  }
+}catch(e){}
+
+if(typeof document!=='undefined'){
+  document.addEventListener('DOMContentLoaded',injectButton);
+  try{window.addEventListener('mf:langchange',injectButton)}catch(e){}
+  setTimeout(injectButton,400);setTimeout(injectButton,1500);
+}
+
+const api={version:'3.4-B',open:openPanel,ui:uiAction,action:v34Action,
+  apply:applyV34,createAutonomy,proclaimIndependence,reintegrate,
+  switchControl,reviveState,killState,liberate,scanDeaths,
+  list:()=>ST.autonomies,dead:()=>ST.dead,state:()=>ST,
+  isAlive:ci=>!!(gC()[ci]&&gC()[ci].alive!==false&&!ST.dead[ci]),
+  COLORS,EMBLEMS,L};
+if(typeof window!=='undefined')window.V34=api;
+if(typeof module!=='undefined'&&module.exports)module.exports=api;
+})();
+
 /* ===== МИРОФРОНТ v3.3.2: автоопределение слабого устройства =====
    Если кадры в игре заметно проседают, быстрый режим включается сам
    (только в режиме «авто»; ручной выбор в настройках не трогаем). */
@@ -12972,6 +13961,2434 @@ window.MF_PERF = {
   get autoSlow() { return perfAutoSlow; },
   setMode: setPerfMode,
 };
+})();
+
+/* ===== МИРОФРОНТ v3.4 (модуль C): корабли реально идут вокруг суши =====
+   Отдельный слой поверх v3.2, ничего в старых файлах не трогает.
+   Подключать ПОСЛЕДНИМ (после rail31/v32-routes/myth33/trojan331/v32-lang/
+   perf332): оборачивает applyFleetMove / validateRoute / routeCost /
+   applyCreateRoute / drawTradeRoutes / restore / setDataset, все хуки
+   защищены try/catch и откатываются на прежнее поведение при любой ошибке.
+
+   Как строится путь:
+   1) Грубая водная сетка по полигонам регионов (point-in-polygon: берём
+      V32.isLand, если есть, иначе свой индекс по REGIONS[R_PATH]).
+      Клетки, чья середина в воде, — проходимы; диагонали не режут углы суши.
+   2) Белый список проливов/каналов (Босфор, Дарданеллы, Гибралтар, Суэц,
+      Панама, Малакка, Дувр/Ла-Манш, Датские проливы, Мессина, Коринф,
+      Киль, Керчь, Ормуз, Баб-эль-Мандеб, Флоридский, Юкатанский,
+      Наветренный, Мона, Тайваньский, Корейский, Цугарский, Лаперуза,
+      Торресов, Зондский, Ломбокский, Магелланов, Кука, Басса, Берингов,
+      Дейвиса, Датский, Св. Георгия, Северный, Бонифачо, Отранто,
+      Св. Лаврентия и озёрные связи) — цепочки точек [lon,lat]; клетки
+      сетки рядом с цепочкой принудительно водные, иначе узкий пролив
+      на грубой сетке просто не существует. Каналы (Суэц/Панама/Коринф/
+      Киль/Welland) в троянской эпохе (~1200 до н.э.) отключены.
+   3) Курируемые морские точки у мысов/островов/в морях (Эгейское море
+      расписано густо — троянская карта), связаны с сеткой и между собой
+      только отрезками, проверенными по суше.
+   4) A* от офшорной точки порта к офшорной точке порта; сглаживание —
+      только line-of-sight отрезками, целиком проверенными по воде
+      (кроме коридоров белого списка и короткого выхода из гавани).
+   5) Валидация сэмплами: если наш путь всё же цепляет сушу вне проливов/
+      гаваней, сравниваем с V32.seaPathCities и берём чище/короче; если
+      пути нет у нас — старое поведение v3.2 не блокируем.
+
+   API для тестов: window.__v34Naval.route(from,to[,opts]) — from/to:
+   индекс поселения, имя ('Одесса','Odesa','New York',...), [x,y] карты,
+   {lon,lat}. opts: {avoid:['suez','bosphorus'], noFallback:true}.
+   Возвращает {pts,length,via,landSamples,totalSamples,landRun,ok,source}
+   или null. __v34Naval.preview(from,to)/clearPreview() — линия на карте,
+   __v34Naval.selfTest() — контрольные маршруты с подсчётом суши. */
+(function(){
+'use strict';
+try{
+ if(typeof window!=='undefined'&&window.__v34Naval&&window.__v34Naval.version)return;
+}catch(e){}
+var VERSION='3.4-naval-1';
+
+/* ---------- безопасный доступ к глобалам игры ---------- */
+function gMode(){try{return (typeof mapMode!=='undefined'&&mapMode)||'world'}catch(e){return 'world'}}
+function gSettlements(){try{return (typeof SETTLEMENTS!=='undefined'&&SETTLEMENTS)||[]}catch(e){return[]}}
+function gRegions(){try{return (typeof REGIONS!=='undefined'&&REGIONS)||[]}catch(e){return[]}}
+function gSC(){return gMode()==='world'?1:0.72} /* как SC() в v32: пороги ходов совпадают */
+function gMapW(){try{return (typeof MAPW!=='undefined'&&MAPW)||(gMode()==='world'?7200:gMode()==='trojan'?1440:1125)}catch(e){return 7200}}
+function gMapH(){try{return (typeof MAPH!=='undefined'&&MAPH)||(gMode()==='world'?4711:gMode()==='trojan'?1040:900)}catch(e){return 4711}}
+function sName(i){var s=gSettlements()[i];return s?s[0]:''}
+function cityPt(i){var s=gSettlements()[i];return s?[s[2],s[3]]:null}
+function nowMs(){try{return performance.now()}catch(e){return Date.now()}}
+
+/* ---------- проекции (те же, что в v32/trojan331) ---------- */
+function mercY(lat){var r=Math.max(-85,Math.min(85,lat))*Math.PI/180;
+ return Math.log(Math.tan(Math.PI/4+r/2))}
+var MERC_K=20*180/Math.PI,MERC_TOP=mercY(83);
+function llToXY(lon,lat){
+ var m=gMode();
+ if(m==='world')return [(lon+180)*20,(MERC_TOP-mercY(lat))*MERC_K];
+ if(m==='trojan')return [(lon-18)*72,(42.3-lat)*88];
+ return [(lon+25)*15,(72-lat)*23.5]; /* europe */
+}
+function xyToLL(x,y){
+ var m=gMode();
+ if(m==='world')return [x/20-180,(2*Math.atan(Math.exp(MERC_TOP-y/MERC_K))-Math.PI/2)*180/Math.PI];
+ if(m==='trojan')return [x/72+18,42.3-y/88];
+ return [x/15-25,72-y/23.5];
+}
+function wrapDx(d){if(gMode()!=='world')return d;
+ if(d>3600)d-=7200;else if(d<-3600)d+=7200;return d}
+function dist2(a,b){var dx=wrapDx(b[0]-a[0]),dy=b[1]-a[1];return Math.hypot(dx,dy)}
+
+/* ---------- суша: V32.isLand или свой point-in-polygon ---------- */
+var ownIdx=null,ownIdxKey='',ownIdxRegs=null;
+function buildOwnIndex(){
+ var regs=gRegions(),cell=gMode()==='world'?140:60,grid=new Map(),polys=[];
+ regs.forEach(function(r){
+  var rings=[];
+  String(r&&r[2]||'').split('M').forEach(function(sub){
+   if(!sub.trim())return;
+   var nums=sub.match(/-?\d+(?:\.\d+)?/g);
+   if(!nums||nums.length<6)return;
+   var ring=new Float64Array(nums.length);
+   var x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
+   for(var k=0;k<nums.length;k++){ring[k]=+nums[k];
+    if(k%2===0){if(ring[k]<x0)x0=ring[k];if(ring[k]>x1)x1=ring[k]}
+    else{if(ring[k]<y0)y0=ring[k];if(ring[k]>y1)y1=ring[k]}}
+   rings.push({pts:ring,x0:x0,y0:y0,x1:x1,y1:y1});
+  });
+  if(!rings.length)return;
+  var x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
+  rings.forEach(function(rg){
+   if(rg.x0<x0)x0=rg.x0;if(rg.x1>x1)x1=rg.x1;
+   if(rg.y0<y0)y0=rg.y0;if(rg.y1>y1)y1=rg.y1;});
+  var idx=polys.length;polys.push({rings:rings,x0:x0,y0:y0,x1:x1,y1:y1});
+  for(var gx=Math.floor(x0/cell);gx<=Math.floor(x1/cell);gx++)
+   for(var gy=Math.floor(y0/cell);gy<=Math.floor(y1/cell);gy++){
+    var k=gx+'_'+gy;if(!grid.has(k))grid.set(k,[]);grid.get(k).push(idx);}
+ });
+ ownIdx={grid:grid,polys:polys,cell:cell};
+ ownIdxKey=gMode()+'|'+regs.length;ownIdxRegs=regs;
+}
+var ownLandCache=new Map();
+function ownIsLand(x,y){
+ var ck=gMode()+'|'+Math.round(x/3)+'_'+Math.round(y/3);
+ var cached=ownLandCache.get(ck);
+ if(cached!==undefined)return cached;
+ var out=ownIsLandRaw(x,y);
+ if(ownLandCache.size>250000)ownLandCache.clear();
+ ownLandCache.set(ck,out);
+ return out;
+}
+function ownIsLandRaw(x,y){
+ var regs=gRegions();
+ if(!ownIdx||ownIdxRegs!==regs||ownIdxKey!==gMode()+'|'+regs.length)
+  buildOwnIndex();
+ if(gMode()==='world')x=((x%7200)+7200)%7200;
+ var cand=ownIdx.grid.get(Math.floor(x/ownIdx.cell)+'_'+Math.floor(y/ownIdx.cell));
+ if(!cand)return false;
+ for(var ci=0;ci<cand.length;ci++){
+  var p=ownIdx.polys[cand[ci]];
+  if(x<p.x0||x>p.x1||y<p.y0||y>p.y1)continue;
+  var inside=false;
+  for(var ri=0;ri<p.rings.length;ri++){
+   var ring=p.rings[ri];
+   if(x<ring.x0||x>ring.x1||y<ring.y0||y>ring.y1)continue;
+   var pts=ring.pts,n=pts.length/2;
+   for(var i=0,j=n-1;i<n;j=i++){
+    var xi=pts[i*2],yi=pts[i*2+1],xj=pts[j*2],yj=pts[j*2+1];
+    if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)inside=!inside;
+   }
+  }
+  if(inside)return true;
+ }
+ return false;
+}
+function isLand(x,y){
+ try{
+  if(typeof window!=='undefined'&&window.V32&&typeof window.V32.isLand==='function')
+   return !!window.V32.isLand(x,y);
+ }catch(e){}
+ try{return ownIsLand(x,y)}catch(e){return false}
+}
+function isWater(x,y){return !isLand(x,y)}
+
+/* ---------- белый список проливов/каналов: цепочки [lon,lat] ---------- */
+/* canal:true — искусственный канал, в троянской эпохе не существует */
+var CHAINS=[
+ {name:'bosphorus',pts:[[29.75,41.35],[29.18,41.27],[29.05,41.15],[28.99,41.03],[28.9,40.96],[28.55,40.86],[28.0,40.72],[27.35,40.55]]},
+ {name:'dardanelles',pts:[[27.0,40.45],[26.7,40.28],[26.45,40.12],[26.2,40.02],[25.9,39.92],[25.55,39.8]]},
+ {name:'gibraltar',pts:[[-6.7,35.9],[-5.95,35.97],[-5.45,35.98],[-4.9,36.05],[-4.25,36.32],[-3.6,36.55]]},
+ {name:'suez',canal:true,pts:[[32.3,31.45],[32.32,31.1],[32.33,30.65],[32.36,30.1],[32.55,29.88],[32.85,29.6]]},
+ {name:'panama',canal:true,pts:[[-80.05,9.45],[-79.88,9.32],[-79.7,9.18],[-79.6,9.05],[-79.52,8.9],[-79.45,8.7]]},
+ {name:'malacca',pts:[[98.6,6.0],[99.7,5.1],[100.8,4.0],[101.8,3.0],[102.7,2.05],[103.55,1.3],[104.25,1.12]]},
+ {name:'dover-channel',pts:[[-5.3,49.55],[-3.6,49.82],[-1.9,50.12],[-0.6,50.5],[0.7,50.72],[1.45,50.98],[2.25,51.28]]},
+ {name:'danish-straits',pts:[[7.7,57.62],[8.8,57.78],[10.0,57.68],[10.62,57.42],[11.0,56.65],[11.35,55.92],[12.05,55.52],[12.8,55.32]]},
+ {name:'danish-belt',pts:[[10.55,55.5],[10.85,55.28],[11.15,54.92],[11.55,54.6],[12.05,54.45]]},
+ {name:'messina',pts:[[15.5,38.6],[15.62,38.24],[15.78,37.88],[16.05,37.6]]},
+ {name:'corinth',canal:true,pts:[[22.8,38.05],[22.94,37.95],[23.08,37.84],[23.25,37.78]]},
+ {name:'kiel',canal:true,pts:[[8.85,54.32],[9.55,54.24],[10.18,54.36],[10.55,54.55]]},
+ {name:'kerch',pts:[[36.8,45.8],[36.66,45.48],[36.6,45.18],[36.72,44.92]]},
+ {name:'hormuz',pts:[[55.4,27.0],[56.25,26.58],[57.0,26.28],[57.85,25.88]]},
+ {name:'bab-el-mandeb',pts:[[42.7,12.95],[43.4,12.55],[44.05,12.22],[44.9,11.85]]},
+ {name:'florida',pts:[[-82.6,23.75],[-81.2,23.9],[-80.25,24.55],[-79.65,25.75],[-79.3,27.0]]},
+ {name:'yucatan',pts:[[-87.3,22.35],[-86.65,21.72],[-86.05,20.9],[-85.9,20.1]]},
+ {name:'windward',pts:[[-75.0,20.55],[-73.95,19.95],[-73.2,19.3]]},
+ {name:'mona',pts:[[-67.9,18.8],[-67.25,18.18],[-66.7,17.65]]},
+ {name:'taiwan',pts:[[119.25,25.65],[119.5,24.4],[119.72,23.2],[120.05,21.95]]},
+ {name:'korea',pts:[[128.1,35.25],[128.9,34.72],[129.65,34.18]]},
+ {name:'tsugaru',pts:[[139.95,41.32],[140.7,41.45],[141.45,41.58]]},
+ {name:'la-perouse',pts:[[141.65,45.52],[142.4,45.7],[143.15,45.88]]},
+ {name:'torres',pts:[[141.1,-10.15],[142.3,-10.55],[143.45,-10.72]]},
+ {name:'sunda',pts:[[105.25,-5.65],[105.85,-6.05],[106.45,-6.65]]},
+ {name:'lombok',pts:[[115.4,-8.2],[115.8,-8.75],[116.15,-9.45]]},
+ {name:'magellan',pts:[[-74.6,-52.75],[-72.6,-53.55],[-70.9,-53.9],[-69.3,-52.95],[-67.9,-52.42]]},
+ {name:'cook',pts:[[173.95,-40.65],[174.55,-41.3],[175.15,-41.95]]},
+ {name:'bass',pts:[[145.1,-38.85],[146.5,-39.4],[147.85,-39.95]]},
+ {name:'bering',pts:[[-171.6,64.55],[-169.7,65.6],[-167.9,66.45]]},
+ {name:'davis',pts:[[-57.5,63.8],[-55.5,65.2],[-53.5,66.6]]},
+ {name:'denmark-strait',pts:[[-25.0,66.6],[-22.8,67.2],[-20.6,67.8]]},
+ {name:'st-george',pts:[[-6.9,52.35],[-6.05,51.85],[-5.35,51.3]]},
+ {name:'north-channel',pts:[[-6.0,55.35],[-5.45,54.92],[-5.0,54.38]]},
+ {name:'bonifacio',pts:[[8.85,41.36],[9.25,41.36],[9.65,41.3]]},
+ {name:'otranto',pts:[[18.65,40.65],[18.98,40.15],[19.32,39.65]]},
+ {name:'st-lawrence',pts:[[-63.8,49.35],[-66.5,48.75],[-69.3,47.95],[-71.4,46.95],[-73.2,46.15]]},
+ {name:'great-lakes-links',pts:[[-82.45,43.05],[-82.5,42.62],[-83.12,42.28],[-83.25,41.95]]},
+ {name:'welland',canal:true,pts:[[-79.12,43.32],[-79.05,42.95],[-78.95,42.75]]},
+ {name:'st-marys',pts:[[-84.75,46.55],[-84.35,46.45],[-84.0,46.35]]},
+ {name:'red-sea',pts:[[32.55,29.85],[33.2,28.6],[34.0,27.6],[35.0,26.3],
+  [36.2,24.8],[37.2,23.2],[38.0,21.5],[38.8,20.0],[39.5,18.3],[40.3,16.5],
+  [41.2,15.0],[42.3,13.8]]},
+ {name:'persian-gulf',pts:[[48.9,29.8],[50.0,28.8],[50.8,27.8],[51.6,26.8],
+  [53.0,26.2],[54.5,25.6],[56.0,25.0]]},
+ {name:'adriatic',pts:[[13.6,45.4],[14.2,44.6],[15.0,43.6],[16.2,42.8],
+  [17.8,41.6],[18.8,40.5]]},
+ {name:'gulf-finland',pts:[[23.8,59.85],[25.2,59.7],[26.8,59.62],[28.4,59.8],
+  [29.8,59.95]]},
+ {name:'bothnian',pts:[[20.6,63.2],[21.4,64.4],[22.4,65.3],[23.8,65.7]]},
+ {name:'white-sea',pts:[[34.3,66.8],[35.4,65.6],[36.6,64.8]]},
+ {name:'azov',pts:[[36.8,45.95],[37.8,46.6],[38.9,47.05]]},
+ {name:'gulf-california',pts:[[-114.8,31.2],[-114.2,29.5],[-113.5,27.8],
+  [-112.3,26.0],[-110.8,24.2]]},
+ {name:'irish-sea',pts:[[-5.6,54.25],[-5.0,53.4],[-4.6,52.6]]},
+ {name:'java-sea',pts:[[106.5,-6.2],[109.0,-6.0],[112.0,-6.3],[115.0,-6.8]]}
+];
+/* ---------- морские точки: мысы, острова, моря (Эгейское — густо) ---------- */
+var SEA_PTS=[
+ /* Чёрное/Эгейское/Средиземное */
+ [30.9,45.95],[33.9,44.15],[36.9,44.6],[39.7,43.35],[41.3,41.75],[35.3,42.4],[31.9,45.15],
+ [25.4,39.95],[25.05,38.6],[24.9,37.45],[25.65,36.85],[26.35,37.15],[26.9,36.6],[27.9,36.15],
+ [23.35,36.3],[21.85,36.85],[20.6,37.55],[19.45,37.9],[18.15,39.6],[16.9,38.6],[15.9,36.9],
+ [14.4,35.55],[12.6,36.9],[11.0,37.65],[9.05,38.85],[7.85,42.35],[8.35,43.9],[6.0,43.0],
+ [3.15,39.05],[0.25,39.35],[-1.95,36.65],[3.35,37.15],[10.75,37.35],[13.2,36.55],[18.85,40.15],
+ [22.95,37.55],[24.15,35.15],[26.35,35.15],[28.05,35.45],[30.5,34.25],[32.85,34.35],[35.15,33.15],
+ [34.35,31.6],[32.0,31.65],[29.7,31.85],[25.15,32.35],[21.95,32.95],[19.4,30.55],[15.1,32.75],
+ [11.35,33.95],[10.25,36.95],[5.15,37.1],[0.6,36.15],[-2.15,35.8],
+ /* Атлантика Европа/Африка */
+ [-9.75,43.25],[-9.95,38.55],[-8.95,36.85],[-6.25,36.35],[-16.05,32.55],[-17.55,28.15],
+ [-17.65,20.15],[-17.45,14.75],[-13.6,7.45],[-7.6,4.35],[-1.05,4.55],[6.0,3.95],[9.55,3.85],
+ [12.05,-6.05],[13.25,-12.85],[14.55,-22.95],[17.05,-32.55],[19.85,-34.95],[27.05,-34.25],
+ [32.85,-28.55],[36.05,-20.55],[40.55,-15.55],[41.55,-10.45],[39.55,-6.75],[40.85,-1.95],
+ [48.55,-12.45],[50.55,-16.55],[47.05,-25.85],[43.55,-23.55],[57.55,-20.15],[55.55,-4.65],
+ [-28.15,38.65],[-19.05,62.75],[-25.05,65.75],[-14.95,64.85],[-7.55,61.45],[-0.15,60.55],
+ [3.55,52.55],[6.55,56.55],[9.05,57.85],[12.85,55.32],[19.15,56.55],[21.65,59.0],[26.05,59.7],
+ [24.55,64.6],[20.25,61.15],[11.05,65.45],[4.05,58.75],[2.15,59.05],[18.05,71.15],[25.05,71.45],
+ [41.55,68.85],[34.55,70.15],
+ /* Ближний Восток / Индийский океан / Азия */
+ [51.25,10.85],[51.55,2.05],[58.05,20.45],[59.95,22.35],[56.05,24.75],[51.85,26.15],
+ [49.85,29.0],[54.05,24.25],[58.55,23.55],[61.55,25.15],[66.55,24.55],[72.75,18.95],
+ [73.55,15.45],[76.25,9.85],[77.45,8.05],[80.45,13.25],[85.05,19.15],[88.05,21.45],
+ [92.35,15.75],[93.85,16.45],[97.85,7.05],[100.95,7.15],[101.55,12.75],[103.05,8.85],
+ [109.35,12.15],[110.85,20.15],[114.25,21.75],[118.05,24.75],[122.45,30.85],[124.55,33.45],
+ [121.85,38.75],[126.35,34.75],[129.45,35.05],[130.55,32.75],[133.55,33.35],[137.05,34.55],
+ [140.45,35.05],[141.95,39.95],[142.05,42.95],[145.85,43.95],[156.75,50.85],[161.85,52.95],
+ [143.55,47.95],[140.95,42.75],[135.85,38.45],[127.85,39.95],[119.55,38.45],[107.55,-2.45],
+ [110.15,-5.55],[113.05,-4.45],[118.65,-2.05],[119.05,1.45],[128.15,-5.05],[106.95,-5.65],
+ [94.15,10.05],[92.15,16.05],[87.15,19.05],[81.55,12.45],[72.65,18.05],[73.65,3.55],
+ [80.6,5.7],[96.95,-12.55],[112.05,-20.45],[113.55,-32.75],[128.05,-34.45],[135.55,-36.45],
+ [147.15,-39.05],[154.55,-26.05],[150.15,-16.05],[142.45,-10.3],[131.05,-10.45],[130.15,-12.05],
+ [174.4,-41.3],[179.05,-38.05],[175.55,-35.05],[168.15,8.05],[145.15,13.85],[127.15,7.05],
+ [121.15,20.55],[114.15,14.05],[116.15,20.05],[109.65,8.05],
+ /* Америка / Тихий океан */
+ [-52.55,47.55],[-49.85,44.15],[-63.25,43.35],[-69.05,42.45],[-73.95,38.35],[-75.05,36.75],
+ [-76.05,33.45],[-80.55,24.25],[-81.05,23.75],[-85.55,22.75],[-86.15,21.75],[-90.25,25.05],
+ [-94.25,28.15],[-89.65,28.65],[-81.65,0.5],[-76.15,10.55],[-75.25,15.05],[-71.25,17.4],
+ [-61.15,16.05],[-65.05,12.0],[-78.85,28.0],[-81.15,42.35],[-76.15,43.85],[-87.15,44.05],
+ [-88.15,47.05],[-70.05,47.8],[-64.15,49.05],[-54.05,62.45],[-44.25,59.35],[-52.55,57.15],
+ [-62.05,67.0],[-83.05,8.45],[-87.05,12.45],[-92.05,14.45],[-97.05,16.45],
+ [-102.05,18.45],[-105.55,20.45],[-108.05,22.95],[-41.05,-2.45],[-34.05,-6.75],[-37.05,-14.0],[-41.05,-24.45],[-48.55,-28.0],
+ [-53.15,-35.55],[-57.05,-39.05],[-65.15,-45.05],[-68.15,-52.3],[-70.05,-53.45],[-73.05,-33.0],
+ [-71.15,-23.05],[-76.15,-15.05],[-81.85,-5.15],[-90.65,-0.55],[-96.05,14.75],[-106.85,19.75],
+ [-110.15,23.05],[-114.55,28.45],[-119.05,32.45],[-123.55,37.0],[-125.55,44.0],[-128.15,49.55],
+ [-136.05,56.0],[-152.05,58.45],[-158.05,55.45],[-160.05,54.0],[-169.25,65.35],[-155.05,71.45],
+ [-140.15,70.55],[-86.15,62.05],[-82.65,44.55],[-156.55,19.75],[-161.05,24.0],[-177.15,28.55],
+ [177.95,52.05],[68.05,77.45],[103.05,77.75],[140.05,72.55],[175.05,70.15],[72.05,74.45]
+];
+var WAYPOINT_COUNT=(function(){
+ var n=SEA_PTS.length;
+ CHAINS.forEach(function(c){n+=c.pts.length});
+ return n;
+})();
+
+/* ---------- сегменты: проверка по воде / коридору ---------- */
+function ptSegDist(p,a,b){
+ var dx=b[0]-a[0],dy=b[1]-a[1];
+ var L2=dx*dx+dy*dy;
+ var t=L2?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/L2:0;
+ t=Math.max(0,Math.min(1,t));
+ return Math.hypot(p[0]-(a[0]+dx*t),p[1]-(a[1]+dy*t));
+}
+/* цепочки в координатах карты для текущего режима/avoid */
+var chainCache={};
+function activeChains(avoid){
+ var m=gMode(),key=m+'|'+(avoid?avoid.join(','):'');
+ if(chainCache[key])return chainCache[key];
+ var W=gMapW(),H=gMapH(),out=[];
+ CHAINS.forEach(function(c){
+  if(avoid&&avoid.indexOf(c.name)>=0)return;
+  if(m==='trojan'&&c.canal)return;
+  var pts=c.pts.map(function(p){return llToXY(p[0],p[1])});
+  var inside=pts.some(function(p){return p[0]>-80&&p[0]<W+80&&p[1]>-80&&p[1]<H+80});
+  if(inside)out.push({name:c.name,pts:pts,canal:!!c.canal});
+ });
+ chainCache[key]=out;
+ return out;
+}
+function corridorDist(){
+ var m=gMode();
+ return m==='world'?20:m==='trojan'?26:16;
+}
+var corridorIdxCache=(typeof WeakMap!=='undefined')?new WeakMap():null;
+function corridorIndex(chains){
+ if(corridorIdxCache&&corridorIdxCache.has(chains))
+  return corridorIdxCache.get(chains);
+ var cd=corridorDist(),cell=220,map=new Map();
+ chains.forEach(function(c){
+  for(var k=1;k<c.pts.length;k++){
+   var a=c.pts[k-1],b=c.pts[k];
+   var mg=cd;
+   var x0=Math.floor((Math.min(a[0],b[0])-mg)/cell),
+       x1=Math.floor((Math.max(a[0],b[0])+mg)/cell),
+       y0=Math.floor((Math.min(a[1],b[1])-mg)/cell),
+       y1=Math.floor((Math.max(a[1],b[1])+mg)/cell);
+   for(var gx=x0;gx<=x1;gx++)for(var gy=y0;gy<=y1;gy++){
+    var key=gx+'_'+gy;
+    if(!map.has(key))map.set(key,[]);
+    map.get(key).push({name:c.name,a:a,b:b});
+   }
+  }
+ });
+ var idx={map:map,cell:cell,cd:cd};
+ if(corridorIdxCache)corridorIdxCache.set(chains,idx);
+ return idx;
+}
+function nearCorridor(x,y,chains,radius){
+ if(!chains||!chains.length)return null;
+ var idx=corridorIndex(chains);
+ var rad=radius||idx.cd;
+ var p=[x,y];
+ if(rad<=idx.cd){
+  var lst=idx.map.get(Math.floor(x/idx.cell)+'_'+Math.floor(y/idx.cell));
+  if(!lst)return null;
+  for(var i=0;i<lst.length;i++)
+   if(ptSegDist(p,lst[i].a,lst[i].b)<=rad)return lst[i].name;
+  return null;
+ }
+ var exp=rad+idx.cd;
+ var gx0=Math.floor((x-exp)/idx.cell),gx1=Math.floor((x+exp)/idx.cell);
+ var gy0=Math.floor((y-exp)/idx.cell),gy1=Math.floor((y+exp)/idx.cell);
+ for(var gx=gx0;gx<=gx1;gx++)for(var gy=gy0;gy<=gy1;gy++){
+  var l=idx.map.get(gx+'_'+gy);
+  if(!l)continue;
+  for(var j=0;j<l.length;j++)
+   if(ptSegDist(p,l[j].a,l[j].b)<=rad)return l[j].name;
+ }
+ return null;
+}
+/* статистика отрезка: сэмплы суши вне коридоров проливов */
+function segLand(p,q,chains,step){
+ var d=dist2(p,q);
+ var n=Math.max(2,Math.ceil(d/(step||10)));
+ var land=0,run=0,maxRun=0,via=null;
+ for(var k=0;k<=n;k++){
+  var f=k/n;
+  var x=p[0]+wrapDx(q[0]-p[0])*f,y=p[1]+(q[1]-p[1])*f;
+  if(isLand(x,y)){
+   var cn=chains?nearCorridor(x,y,chains):null;
+   if(cn){if(!via)via=cn;run=0;continue}
+   land++;run+=d/n;if(run>maxRun)maxRun=run;
+  }else run=0;
+ }
+ return {land:land,total:n+1,landRun:maxRun,via:via,d:d};
+}
+function segClean(p,q,chains,step){
+ var d=dist2(p,q);
+ step=step||5;
+ var n=Math.max(2,Math.ceil(d/step));
+ for(var k=0;k<=n;k++){
+  var f=k/n;
+  var x=p[0]+wrapDx(q[0]-p[0])*f,y=p[1]+(q[1]-p[1])*f;
+  if(isLand(x,y)&&!(chains&&nearCorridor(x,y,chains)))return false;
+ }
+ return true;
+}
+/* отрезок пригоден для связи с графом: суши нет или короткий выход */
+function segAccess(p,q,chains,maxLand,stepOverride){
+ /* суммарная длина суши на отрезке вне коридоров проливов:
+    предел именно суммарный, иначе два коротких пересечения берега
+    (Фракия+Галлиполи, дельта+Синай) протекают как «короткий выход» */
+ var d=dist2(p,q),step=stepOverride||Math.max(8,cellSize()/4);
+ var n=Math.max(2,Math.ceil(d/step)),land=0;
+ for(var k=0;k<=n;k++){
+  var f=k/n;
+  var x=p[0]+wrapDx(q[0]-p[0])*f,y=p[1]+(q[1]-p[1])*f;
+  if(isLand(x,y)&&!(chains&&nearCorridor(x,y,chains))){
+   land+=d/n;
+   if(land>maxLand)return -1;
+  }
+ }
+ return land;
+}
+function cellSize(){
+ var m=gMode();
+ return m==='world'?40:m==='trojan'?26:22;
+}
+function harbourR(){
+ var m=gMode();
+ return m==='world'?70:m==='trojan'?85:55;
+}
+
+/* ---------- водная сетка + граф точек ---------- */
+var gridCache={};
+function buildGrid(avoid){
+ var m=gMode(),key=m+'|'+gSettlements().length+'|'+(avoid?avoid.join(','):'');
+ if(gridCache[key])return gridCache[key];
+ var t0=nowMs();
+ var cell=cellSize(),W=gMapW(),H=gMapH();
+ var gw=Math.ceil(W/cell),gh=Math.ceil(H/cell);
+ var chains=activeChains(avoid);
+ var blockedChains=avoid?activeChains(null).filter(function(c){
+  return avoid.indexOf(c.name)>=0}):[];
+ var water=new Uint8Array(gw*gh),coast=new Uint8Array(gw*gh);
+ var waterCells=0;
+ for(var gy=0;gy<gh;gy++)for(var gx=0;gx<gw;gx++){
+  var x=(gx+0.5)*cell,y=(gy+0.5)*cell;
+  var w=!isLand(x,y);
+  if(!w&&nearCorridor(x,y,chains))w=true; /* пролив/канал проходим */
+  if(w&&blockedChains.length&&nearCorridor(x,y,blockedChains,cell*1.7))w=false;
+  water[gy*gw+gx]=w?1:0;
+  if(w)waterCells++;
+ }
+ for(var gy2=0;gy2<gh;gy2++)for(var gx2=0;gx2<gw;gx2++){
+  if(!water[gy2*gw+gx2])continue;
+  var c=0;
+  if(gx2>0&&!water[gy2*gw+gx2-1])c=1;
+  if(gx2<gw-1&&!water[gy2*gw+gx2+1])c=1;
+  if(gy2>0&&!water[(gy2-1)*gw+gx2])c=1;
+  if(gy2<gh-1&&!water[(gy2+1)*gw+gx2])c=1;
+  coast[gy2*gw+gx2]=c;
+ }
+ /* рёбра сетки проверяем по суше: иначе грубая клетка «протекает»
+    через узкую сушу (Синай, Фракия, Малайя) между центрами клеток */
+ var edgeR=new Uint8Array(gw*gh),edgeD=new Uint8Array(gw*gh);
+ for(var ey=0;ey<gh;ey++)for(var ex=0;ex<gw;ex++){
+  var eid=ey*gw+ex;
+  if(!water[eid])continue;
+  var ep=[(ex+0.5)*cell,(ey+0.5)*cell];
+  var rx=ex+1;
+  if(m==='world'||rx<gw){
+   var rid=ey*gw+((rx%gw)+gw)%gw;
+   if(water[rid]&&(!coast[eid]&&!coast[rid]||
+      segClean(ep,[(ex+1.5)*cell,ep[1]],chains,cell/3)))
+    edgeR[eid]=1;
+  }
+  if(ey+1<gh){
+   var did=(ey+1)*gw+ex;
+   if(water[did]&&(!coast[eid]&&!coast[did]||
+      segClean(ep,[ep[0],(ey+1.5)*cell],chains,cell/3)))
+    edgeD[eid]=1;
+  }
+ }
+ /* узлы-точки: цепочки + морские точки внутри карты */
+ var nodes=[],nodeAdj=[];
+ function addNode(pt,name){
+  nodes.push({pt:pt,name:name||null});
+  nodeAdj.push([]);
+  return nodes.length-1;
+ }
+ var chainNodeIds={};
+ chains.forEach(function(c){
+  chainNodeIds[c.name]=c.pts.map(function(p){return addNode(p,c.name)});
+ });
+ SEA_PTS.forEach(function(ll){
+  var p=llToXY(ll[0],ll[1]);
+  if(p[0]<-40||p[0]>W+40||p[1]<-40||p[1]>H+40)return;
+  if(isLand(p[0],p[1])&&!nearCorridor(p[0],p[1],chains))return;
+  addNode(p,null);
+ });
+ var Rwp=m==='world'?185:m==='trojan'?240:110;
+ function linkNodes(a,b,force){
+  var pa=nodes[a].pt,pb=nodes[b].pt,d=dist2(pa,pb);
+  if(d<1)return;
+  if(!force&&segAccess(pa,pb,chains,0,12)<0)return;
+  var w=d;
+  if(!nodeAdj[a].some(function(e){return e.to===b}))nodeAdj[a].push({to:b,w:w});
+  if(!nodeAdj[b].some(function(e){return e.to===a}))nodeAdj[b].push({to:a,w:w});
+ }
+ Object.keys(chainNodeIds).forEach(function(name){
+  var ids=chainNodeIds[name];
+  for(var k=1;k<ids.length;k++)linkNodes(ids[k-1],ids[k],true);
+ });
+ for(var i=0;i<nodes.length;i++)for(var j=i+1;j<nodes.length;j++){
+  var d=dist2(nodes[i].pt,nodes[j].pt);
+  if(d<=Rwp*1.35)linkNodes(i,j,false);
+ }
+ /* точка -> клетки сетки рядом (отрезок проверен / короткий выход к воде) */
+ var nodeCells=nodes.map(function(nd){
+  var p=nd.pt,cand=[];
+  var cgx=Math.floor(p[0]/cell),cgy=Math.floor(p[1]/cell);
+  var rad=Math.ceil(Rwp/cell);
+  for(var gy3=cgy-rad;gy3<=cgy+rad;gy3++){
+   if(gy3<0||gy3>=gh)continue;
+   for(var gx3=cgx-rad;gx3<=cgx+rad;gx3++){
+    var wx=((gx3%gw)+gw)%gw;
+    if(m!=='world'&&(gx3<0||gx3>=gw))continue;
+    if(!water[gy3*gw+wx])continue;
+    var cp=[(gx3+0.5)*cell,(gy3+0.5)*cell];
+    var dd=dist2(p,cp);
+    if(dd<=Rwp)cand.push([dd,gy3*gw+wx,cp]);
+   }
+  }
+  cand.sort(function(a,b){return a[0]-b[0]});
+  var out=[];
+  for(var ci=0;ci<cand.length&&ci<20&&out.length<10;ci++){
+   var lr=segAccess(p,cand[ci][2],chains,cell*0.15,11);
+   if(lr>=0)out.push({cell:cand[ci][1],w:cand[ci][0]+lr*7,pt:cand[ci][2]});
+  }
+  if(!out.length&&nd.name){
+   /* узел канала/узкого пролива без чистых связей: ближайшие водные
+      клетки с штрафом за выход через берег, иначе цепочка изолирована.
+      Только узлы цепочек и с пределом суммарной суши — иначе
+      fallback протекает через узкую сушу (Синай, Фракия). */
+   var cand2=[];
+   for(var gy4=0;gy4<gh;gy4++)for(var gx4=0;gx4<gw;gx4++){
+    if(!water[gy4*gw+gx4])continue;
+    var cp2=[(gx4+0.5)*cell,(gy4+0.5)*cell];
+    var dd2=dist2(p,cp2);
+    if(dd2<Rwp*1.3)cand2.push([dd2,gy4*gw+gx4,cp2]);
+   }
+   cand2.sort(function(a,b){return a[0]-b[0]});
+   for(var cj=0;cj<cand2.length&&cj<40&&out.length<8;cj++){
+    var lr2=segAccess(p,cand2[cj][2],chains,cell*1.0,11);
+    if(lr2>=0)out.push({cell:cand2[cj][1],
+     w:cand2[cj][0]+lr2*7,pt:cand2[cj][2]});
+   }
+  }
+  return out;
+ });
+ /* пространственный индекс узлов для accessAdj */
+ var nodeBuckets=new Map(),bucketCell=220;
+ nodes.forEach(function(nd,ni){
+  var k=Math.floor(nd.pt[0]/bucketCell)+'_'+Math.floor(nd.pt[1]/bucketCell);
+  if(!nodeBuckets.has(k))nodeBuckets.set(k,[]);
+  nodeBuckets.get(k).push(ni);
+ });
+ var G={mode:m,cell:cell,gw:gw,gh:gh,water:water,coast:coast,
+  waterCells:waterCells,edgeR:edgeR,edgeD:edgeD,chains:chains,nodes:nodes,nodeAdj:nodeAdj,
+  nodeCells:nodeCells,nodeBuckets:nodeBuckets,bucketCell:bucketCell,
+  Rwp:Rwp,buildMs:Math.round(nowMs()-t0),key:key};
+ gridCache[key]=G;
+ return G;
+}
+function cellPt(G,id){
+ var gx=id%G.gw,gy=(id/G.gw)|0;
+ return [(gx+0.5)*G.cell,(gy+0.5)*G.cell];
+}
+
+/* ---------- офшорная точка порта ---------- */
+var offshoreCache={};
+function offshore(i){
+ var key=gMode()+'|'+gSettlements().length+'|'+i;
+ if(offshoreCache[key])return offshoreCache[key];
+ var c=cityPt(i);if(!c)return null;
+ var best=null;
+ if(isWater(c[0],c[1]))best=c;
+ else{
+  var m=gMode(),cell=cellSize();
+  var maxR=m==='world'?340:m==='trojan'?270:200;
+  var chains=activeChains(null);
+  for(var r=cell*0.45;r<=maxR;r+=cell*0.45){
+   for(var ai=0;ai<24;ai++){
+    var a=ai/24*Math.PI*2;
+    var x=c[0]+Math.cos(a)*r,y=c[1]+Math.sin(a)*r;
+    if(!isWater(x,y))continue;
+    var lr=segAccess(c,[x,y],chains,1e9);
+    var score=r+(lr<0?999:lr*1.7);
+    if(!best||score<best[0])best=[score,[x,y]];
+   }
+   if(best&&r>best[0]+cell)break;
+  }
+  best=best?best[1]:c;
+ }
+ offshoreCache[key]=best;
+ return best;
+}
+
+/* ---------- A* по сетке+точкам ---------- */
+function astar(G,startAdj,goalAdj,goalPt){
+ /* id: 0..gw*gh-1 клетки; +nodes; последние два: старт, цель */
+ var nCells=G.gw*G.gh,nNodes=G.nodes.length;
+ var START=nCells+nNodes,GOAL=START+1,TOTAL=GOAL+1;
+ var gScore=new Float64Array(TOTAL).fill(Infinity);
+ var came=new Int32Array(TOTAL).fill(-1);
+ var closed=new Uint8Array(TOTAL);
+ var heap=[]; /* [f,id] */
+ function push(f,id){
+  heap.push([f,id]);var i=heap.length-1;
+  while(i>0){var par=(i-1)>>1;
+   if(heap[par][0]<=heap[i][0])break;
+   var t=heap[par];heap[par]=heap[i];heap[i]=t;i=par;}
+ }
+ function pop(){
+  var top=heap[0],last=heap.pop();
+  if(heap.length){heap[0]=last;var i=0;
+   for(;;){var l=i*2+1,r=l+1,mm=i;
+    if(l<heap.length&&heap[l][0]<heap[mm][0])mm=l;
+    if(r<heap.length&&heap[r][0]<heap[mm][0])mm=r;
+    if(mm===i)break;
+    var t=heap[mm];heap[mm]=heap[i];heap[i]=t;i=mm;}}
+  return top;
+ }
+ function ptOf(id){
+  if(id<nCells)return cellPt(G,id);
+  if(id<START)return G.nodes[id-nCells].pt;
+  return goalPt;
+ }
+ function heur(id){return dist2(ptOf(id),goalPt)}
+ gScore[START]=0;push(heur(START),START);
+ var goalFrom={}; /* id -> вес до цели */
+ goalAdj.forEach(function(e){goalFrom[e.id]=e.w});
+ var found=false,guard=0;
+ while(heap.length){
+  if(++guard>400000)break;
+  var cur=pop(),u=cur[1];
+  if(closed[u])continue;
+  closed[u]=1;
+  if(u===GOAL){found=true;break}
+  var gu=gScore[u];
+  function relax(v,w){
+   if(closed[v])return;
+   var ng=gu+w;
+   if(ng<gScore[v]-1e-9){
+    gScore[v]=ng;came[v]=u;
+    push(ng+heur(v),v);
+   }
+  }
+  if(goalFrom[u]!==undefined)relax(GOAL,goalFrom[u]);
+  if(u===START){
+   startAdj.forEach(function(e){relax(e.id,e.w)});
+   continue;
+  }
+  if(u<nCells){
+   var gx=u%G.gw,gy=(u/G.gw)|0;
+   for(var dy=-1;dy<=1;dy++)for(var dx=-1;dx<=1;dx++){
+    if(!dx&&!dy)continue;
+    var ny=gy+dy;if(ny<0||ny>=G.gh)continue;
+    var nx=gx+dx;
+    if(G.mode==='world')nx=((nx%G.gw)+G.gw)%G.gw;
+    else if(nx<0||nx>=G.gw)continue;
+    var v=ny*G.gw+nx;
+    if(!G.water[v])continue;
+    if(dx&&!dy){
+     var er=dx>0?G.edgeR[u]:G.edgeR[v];
+     if(G.edgeR&&!er)continue;
+    }
+    if(dy&&!dx){
+     var ed=dy>0?G.edgeD[u]:G.edgeD[v];
+     if(G.edgeD&&!ed)continue;
+    }
+    if(dx&&dy){ /* не резать угол суши */
+     var o1=gy*G.gw+nx,o2=ny*G.gw+gx;
+     if(!G.water[o1]||!G.water[o2])continue;
+     if(G.edgeR&&G.edgeD){
+      var viaR=(dx>0?G.edgeR[u]:G.edgeR[o1])&&(dy>0?G.edgeD[o1]:G.edgeD[v]);
+      var viaD=(dy>0?G.edgeD[u]:G.edgeD[o2])&&(dx>0?G.edgeR[o2]:G.edgeR[v]);
+      if(!viaR&&!viaD)continue;
+     }
+    }
+    var w=G.cell*Math.hypot(dx,dy);
+    if(G.coast[v])w*=1.14; /* чуть дальше от берега, где есть выбор */
+    relax(v,w);
+   }
+   /* клетка -> морские точки рядом: обратные рёбра nodeCells */
+   var lst=G.cellNodes?G.cellNodes[u]:null;
+   if(lst)for(var li=0;li<lst.length;li++)
+    relax(nCells+lst[li].node,lst[li].w);
+  }else if(u<START){
+   var ni=u-nCells;
+   G.nodeAdj[ni].forEach(function(e){relax(nCells+e.to,e.w)});
+   G.nodeCells[ni].forEach(function(e){relax(e.cell,e.w)});
+  }
+ }
+ if(!found&&gScore[GOAL]===Infinity)return null;
+ var ids=[],u2=GOAL;
+ while(u2>=0){ids.push(u2);if(u2===START)break;u2=came[u2]}
+ ids.reverse();
+ if(ids[0]!==START)return null;
+ return {ids:ids,nCells:nCells,START:START,GOAL:GOAL,cost:gScore[GOAL]};
+}
+function ensureCellNodes(G){
+ if(G.cellNodes)return;
+ var map={};
+ G.nodeCells.forEach(function(lst,ni){
+  lst.forEach(function(e){
+   if(!map[e.cell])map[e.cell]=[];
+   map[e.cell].push({node:ni,w:e.w});
+  });
+ });
+ G.cellNodes=map;
+}
+/* подключения офшорной точки к графу */
+function accessAdj(G,off){
+ var out=[],cell=G.cell;
+ var cgx=Math.floor(off[0]/cell),cgy=Math.floor(off[1]/cell);
+ var rad=3;
+ for(var gy=cgy-rad;gy<=cgy+rad;gy++){
+  if(gy<0||gy>=G.gh)continue;
+  for(var gx=cgx-rad;gx<=cgx+rad;gx++){
+   var wx=gx;
+   if(G.mode==='world')wx=((gx%G.gw)+G.gw)%G.gw;
+   else if(gx<0||gx>=G.gw)continue;
+   var id=gy*G.gw+wx;
+   if(!G.water[id])continue;
+   var cp=[(gx+0.5)*cell,(gy+0.5)*cell];
+   var d=dist2(off,cp);
+   if(d>cell*3.2)continue;
+   var lr=segAccess(off,cp,G.chains,cell*0.25,9);
+   if(lr>=0)out.push({id:id,w:d+lr*7});
+  }
+ }
+ var nCells=G.gw*G.gh;
+ var bc=G.bucketCell||220,radB=Math.ceil(G.Rwp*1.35/bc);
+ var bgx=Math.floor(off[0]/bc),bgy=Math.floor(off[1]/bc);
+ for(var by=bgy-radB;by<=bgy+radB;by++)
+  for(var bx=bgx-radB;bx<=bgx+radB;bx++){
+   var lst=G.nodeBuckets?G.nodeBuckets.get(bx+'_'+by):null;
+   if(!lst)continue;
+   lst.forEach(function(ni){
+    var nd=G.nodes[ni],d=dist2(off,nd.pt);
+    if(d>G.Rwp*1.35)return;
+    var lr2=segAccess(off,nd.pt,G.chains,cell*0.25,10);
+    if(lr2>=0)out.push({id:nCells+ni,w:d+lr2*7});
+   });
+  }
+ if(!out.length){ /* закрытая бухта: ближайшие водные клетки как есть */
+  var cand=[];
+  for(var id2=0;id2<G.water.length;id2++){
+   if(!G.water[id2])continue;
+   var p=cellPt(G,id2),d2=dist2(off,p);
+   if(d2<cell*4)cand.push([d2,id2]);
+  }
+  cand.sort(function(a,b){return a[0]-b[0]});
+  out=cand.slice(0,6).map(function(c){return {id:c[1],w:c[0]}});
+ }
+ return out;
+}
+
+/* ---------- путь: сборка, сглаживание, валидация ---------- */
+function pathLength(pts){
+ var L=0;
+ for(var i=1;i<pts.length;i++)L+=dist2(pts[i-1],pts[i]);
+ return L;
+}
+function pointAlong(pts,dist){
+ if(!pts||!pts.length)return null;
+ var acc=0;
+ for(var i=1;i<pts.length;i++){
+  var d=dist2(pts[i-1],pts[i]);
+  if(acc+d>=dist){
+   var f=d?(dist-acc)/d:0;
+   return [pts[i-1][0]+wrapDx(pts[i][0]-pts[i-1][0])*f,
+           pts[i-1][1]+(pts[i][1]-pts[i-1][1])*f];
+  }
+  acc+=d;
+ }
+ return pts[pts.length-1].slice();
+}
+function validatePts(pts,fromPt,toPt,chains){
+ var step=gMode()==='world'?6:5;
+ var land=0,total=0,run=0,maxRun=0,via={};
+ var hr=harbourR();
+ for(var i=1;i<pts.length;i++){
+  var p=pts[i-1],q=pts[i],d=dist2(p,q);
+  var n=Math.max(1,Math.ceil(d/step));
+  for(var k=(i===1?0:1);k<=n;k++){
+   var f=k/n;
+   var x=p[0]+wrapDx(q[0]-p[0])*f,y=p[1]+(q[1]-p[1])*f;
+   total++;
+   if(!isLand(x,y)){run=0;continue}
+   var cn=chains?nearCorridor(x,y,chains):null;
+   if(cn){via[cn]=1;run=0;continue}
+   if(fromPt&&dist2([x,y],fromPt)<hr){run=0;continue}
+   if(toPt&&dist2([x,y],toPt)<hr){run=0;continue}
+   land++;run+=d/n;if(run>maxRun)maxRun=run;
+  }
+ }
+ return {landSamples:land,totalSamples:total,landRun:Math.round(maxRun),
+  via:Object.keys(via)};
+}
+function smoothPts(pts,chains){
+ if(pts.length<=2)return pts;
+ var out=[pts[0]],anchor=0;
+ var maxLook=gMode()==='world'?650:520;
+ while(anchor<pts.length-1){
+  var far=anchor+1;
+  for(var j=anchor+2;j<pts.length;j++){
+   if(dist2(pts[anchor],pts[j])>maxLook)break;
+   if(segClean(pts[anchor],pts[j],chains,
+     dist2(pts[anchor],pts[j])>600?5:2.5))far=j;
+   else break;
+  }
+  out.push(pts[far]);
+  anchor=far;
+ }
+ return out;
+}
+function repairPts(pts,chains,fromPt,toPt,depth){
+ depth=depth||0;
+ if(depth>2||pts.length<2)return pts;
+ var out=[pts[0]],changed=false,hr=harbourR(),cell=cellSize();
+ for(var i=1;i<pts.length;i++){
+  var p=out[out.length-1],q=pts[i];
+  var st=segLand(p,q,chains,5);
+  var harbour=(i===1&&fromPt&&dist2(p,fromPt)<hr)||
+              (i===pts.length-1&&toPt&&dist2(q,toPt)<hr);
+  if(st.land===0||harbour){out.push(q);continue}
+  var mx=p[0]+wrapDx(q[0]-p[0])/2,my=(p[1]+q[1])/2;
+  var best=null;
+  for(var r=cell*0.5;r<=cell*3.6;r+=cell*0.5){
+   for(var ai=0;ai<24;ai++){
+    var a=ai/24*Math.PI*2;
+    var cand=[mx+Math.cos(a)*r,my+Math.sin(a)*r];
+    if(isLand(cand[0],cand[1])&&!nearCorridor(cand[0],cand[1],chains))
+     continue;
+    var land=segLand(p,cand,chains,6).land+
+             segLand(cand,q,chains,6).land;
+    var score=land*1000+r;
+    if(!best||score<best[0])best=[score,cand,land];
+   }
+   if(best&&best[2]===0)break;
+  }
+  if(best&&best[2]<st.land){out.push(best[1]);changed=true}
+  out.push(q);
+ }
+ return changed?repairPts(out,chains,fromPt,toPt,depth+1):out;
+}
+function dedupePts(pts){
+ var out=[];
+ pts.forEach(function(p){
+  if(!p)return;
+  var q=[Math.round(p[0]*10)/10,Math.round(p[1]*10)/10];
+  var last=out[out.length-1];
+  if(last&&Math.hypot(wrapDx(q[0]-last[0]),q[1]-last[1])<2)return;
+  out.push(q);
+ });
+ return out;
+}
+/* развёртка антимеридиана: x непрерывен вдоль пути */
+function unwrapPts(pts){
+ if(gMode()!=='world'||pts.length<2)return pts;
+ var out=[pts[0].slice()];
+ for(var i=1;i<pts.length;i++){
+  var prev=out[out.length-1];
+  var x=prev[0]+wrapDx(pts[i][0]-prev[0]);
+  out.push([x,pts[i][1]]);
+ }
+ return out;
+}
+
+/* ---------- разрешение from/to ---------- */
+var ALIASES={
+ 'odesa':[30.72,46.48],'odessa':[30.72,46.48],'new york':[-74.0,40.71],
+ 'nyc':[-74.0,40.71],'istanbul':[28.98,41.01],'athens':[23.65,37.94],
+ 'piraeus':[23.65,37.94],'mumbai':[72.88,19.08],'alexandria':[29.92,31.2],
+ 'marseille':[5.37,43.3],'genoa':[8.93,44.41],'rotterdam':[4.48,51.92],
+ 'london':[-0.13,51.5],'hamburg':[9.99,53.55],'helsinki':[24.94,60.17],
+ 'singapore':[103.85,1.29],'miami':[-80.19,25.76],'los angeles':[-118.24,34.05],
+ 'cape town':[18.42,-33.92],'sydney':[151.21,-33.87],'boston':[-71.06,42.36],
+ 'varna':[27.91,43.21],'sevastopol':[33.53,44.62],'kyiv':[30.52,50.45],
+ 'kiev':[30.52,50.45],'troy':[26.24,39.96],'mycenae':[22.76,37.73],
+ 'александрия':[29.92,31.2],'генуя':[8.93,44.41],'марсель':[5.37,43.3],
+ 'роттердам':[4.48,51.92],'рейкьявик':[-21.94,64.15],
+ 'сан-франциско':[-122.42,37.77],'san francisco':[-122.42,37.77],
+ 'кадис':[-6.29,36.53],'неаполь':[14.27,40.85],'севилья':[-5.99,37.39],
+ 'джидда':[39.17,21.49],'аден':[45.03,12.79],'дубай':[55.27,25.2],
+ 'момбаса':[39.67,-4.05],'пирей':[23.65,37.94],'reykjavik':[-21.94,64.15]
+};
+function resolveEnd(v){
+ var S=gSettlements();
+ if(typeof v==='number'&&S[v])return {idx:v,pt:cityPt(v),key:'i'+v};
+ if(typeof v==='string'){
+  for(var i=0;i<S.length;i++)if(S[i][0]===v)
+   return {idx:i,pt:cityPt(i),key:'i'+i};
+  var low=v.toLowerCase();
+  for(var j=0;j<S.length;j++)if(String(S[j][0]).toLowerCase()===low)
+   return {idx:j,pt:cityPt(j),key:'i'+j};
+  if(ALIASES[low]){
+   var p=llToXY(ALIASES[low][0],ALIASES[low][1]);
+   return {idx:-1,pt:p,key:'ll'+ALIASES[low].join(',')};
+  }
+  return null;
+ }
+ if(Array.isArray(v)&&v.length>=2)
+  return {idx:-1,pt:[+v[0],+v[1]],key:'p'+Math.round(v[0])+','+Math.round(v[1])};
+ if(v&&typeof v==='object'){
+  if(typeof v.idx==='number')return resolveEnd(v.idx);
+  if(typeof v.i==='number')return resolveEnd(v.i);
+  if(typeof v.name==='string')return resolveEnd(v.name);
+  if(typeof v.lon==='number'&&typeof v.lat==='number'){
+   var p2=llToXY(v.lon,v.lat);
+   return {idx:-1,pt:p2,key:'ll'+v.lon+','+v.lat};
+  }
+  if(typeof v.x==='number'&&typeof v.y==='number')
+   return {idx:-1,pt:[v.x,v.y],key:'p'+Math.round(v.x)+','+Math.round(v.y)};
+ }
+ return null;
+}
+function offshoreFor(end){
+ if(end.idx>=0)return offshore(end.idx);
+ var c=end.pt;
+ if(isWater(c[0],c[1]))return c;
+ var cell=cellSize(),chains=activeChains(null),best=null;
+ var maxR=gMode()==='world'?340:gMode()==='trojan'?270:200;
+ for(var r=cell*0.45;r<=maxR;r+=cell*0.45){
+  for(var ai=0;ai<24;ai++){
+   var a=ai/24*Math.PI*2;
+   var x=c[0]+Math.cos(a)*r,y=c[1]+Math.sin(a)*r;
+   if(!isWater(x,y))continue;
+   var lr=segAccess(c,[x,y],chains,1e9);
+   var score=r+(lr<0?999:lr*1.7);
+   if(!best||score<best[0])best=[score,[x,y]];
+  }
+  if(best&&r>best[0]+cell)break;
+ }
+ return best?best[1]:c;
+}
+
+/* ---------- главный маршрут ---------- */
+var routeCache={},routeCacheSize=0,lastRouteMs=0,lastBuildMs=0;
+function computeRoute(a,b,avoid){
+ var G=buildGrid(avoid);
+ lastBuildMs=G.buildMs;
+ ensureCellNodes(G);
+ var offA=offshoreFor(a),offB=offshoreFor(b);
+ if(!offA||!offB)return null;
+ var startAdj=accessAdj(G,offA),goalAdj=accessAdj(G,offB);
+ if(!startAdj.length||!goalAdj.length)return null;
+ var res=astar(G,startAdj,goalAdj,offB);
+ if(!res)return null;
+ var pts=[a.pt,offA],via={};
+ res.ids.forEach(function(id){
+  if(id===res.START||id===res.GOAL)return;
+  if(id<res.nCells)pts.push(cellPt(G,id));
+  else{
+   var nd=G.nodes[id-res.nCells];
+   pts.push(nd.pt);
+   if(nd.name)via[nd.name]=1;
+  }
+ });
+ pts.push(offB);pts.push(b.pt);
+ pts=unwrapPts(dedupePts(pts));
+ var smoothed=repairPts(smoothPts(pts,G.chains),G.chains,a.pt,b.pt);
+ var vS=validatePts(smoothed,a.pt,b.pt,G.chains);
+ var vR=validatePts(pts,a.pt,b.pt,G.chains);
+ var useSmoothed=vS.landSamples<=vR.landSamples;
+ var finalPts=useSmoothed?smoothed:pts;
+ var val=useSmoothed?vS:vR;
+ val.via.forEach(function(n){via[n]=1});
+ return {pts:finalPts,rawPts:pts,length:Math.round(pathLength(finalPts)),
+  via:Object.keys(via),landSamples:val.landSamples,
+  totalSamples:val.totalSamples,landRun:val.landRun,
+  ok:val.landSamples===0,source:'v34',mode:gMode(),
+  offshore:[offA,offB],gridCells:G.gw*G.gh,waterCells:G.waterCells};
+}
+function v32Route(a,b){
+ try{
+  if(a.idx<0||b.idx<0)return null;
+  if(typeof window==='undefined'||!window.V32||
+     typeof window.V32.seaPathCities!=='function')return null;
+  var p=window.V32.seaPathCities(a.idx,b.idx);
+  if(!p||!p.pts||p.pts.length<2)return null;
+  var chains=activeChains(null);
+  var val=validatePts(p.pts,a.pt,b.pt,chains);
+  return {pts:p.pts,length:Math.round(p.length||pathLength(p.pts)),
+   via:val.via,landSamples:val.landSamples,totalSamples:val.totalSamples,
+   landRun:val.landRun,ok:val.landSamples===0,source:'v32-fallback',
+   mode:gMode()};
+ }catch(e){return null}
+}
+function route(from,to,opts){
+ opts=opts||{};
+ var t0=nowMs();
+ try{
+  var a=resolveEnd(from),b=resolveEnd(to);
+  if(!a||!b)return null;
+  if(a.key===b.key)return null;
+  var avoid=(opts.avoid||[]).slice().sort();
+  var key=gMode()+'|'+gSettlements().length+'|'+a.key+'|'+b.key+'|'+avoid.join(',');
+  if(!opts.fresh&&routeCache[key]!==undefined){
+   lastRouteMs=Math.round(nowMs()-t0);
+   return routeCache[key];
+  }
+  var r=null;
+  try{r=computeRoute(a,b,avoid.length?avoid:null)}catch(e){r=null}
+  if(!opts.noFallback&&(!r||r.landSamples>0)){
+   var alt=v32Route(a,b);
+   if(alt&&(!r||alt.landSamples<r.landSamples||
+      (alt.landSamples===r.landSamples&&alt.length<r.length)))r=alt;
+  }
+  if(r){r.from=a.idx;r.to=b.idx;r.fromPt=a.pt;r.toPt=b.pt}
+  if(routeCacheSize>500){routeCache={};routeCacheSize=0}
+  routeCache[key]=r;routeCacheSize++;
+  lastRouteMs=Math.round(nowMs()-t0);
+  return r;
+ }catch(e){
+  lastRouteMs=Math.round(nowMs()-t0);
+  return null;
+ }
+}
+function routeCached(from,to){
+ var a=resolveEnd(from),b=resolveEnd(to);
+ if(!a||!b)return undefined;
+ var key=gMode()+'|'+gSettlements().length+'|'+a.key+'|'+b.key+'|';
+ return routeCache[key];
+}
+
+/* ---------- состояние анимаций/превью ---------- */
+var sailAnims=[],previewPts=null,previewUntil=0,queuedRoutes={};
+function queueRoute(from,to){
+ var k=from+'_'+to;
+ if(queuedRoutes[k])return;
+ queuedRoutes[k]=1;
+ var run=function(){
+  delete queuedRoutes[k];
+  try{route(from,to)}catch(e){}
+  try{if(typeof paintMap==='function')paintMap()}catch(e){}
+ };
+ try{
+  if(typeof window!=='undefined'&&window.requestIdleCallback)
+   window.requestIdleCallback(run,{timeout:1500});
+  else setTimeout(run,60);
+ }catch(e){setTimeout(run,60)}
+}
+function preview(from,to){
+ var r=route(from,to);
+ previewPts=r?r.pts:null;
+ previewUntil=Date.now()+14000;
+ try{if(typeof paintMap==='function')paintMap()}catch(e){}
+ return r;
+}
+function clearPreview(){previewPts=null;previewUntil=0}
+
+/* ---------- хуки ---------- */
+function hook(name,wrap){
+ try{
+  var prev=eval(name); /* глобал игры в том же скрипте */
+  if(typeof prev!=='function')return false;
+  eval(name+'=wrap(prev)');
+  return true;
+ }catch(e){return false}
+}
+/* флот: короткий переход — сами (иначе v32 нарисует свою анимацию поверх),
+   дальний конвой — прежняя механика, но точки пути наши */
+hook('applyFleetMove',function(prev){
+ return function(ci,fleetId,to){
+  try{
+   var f=null;
+   try{f=(typeof fleets!=='undefined'?fleets:[]).find(function(x){
+    return x.id===fleetId&&x.owner===ci})}catch(e){}
+   if(!f||f.atSea||f.convoy)return prev(ci,fleetId,to);
+   var from=f.at;
+   var r=route(from,to);
+   if(!r)return prev(ci,fleetId,to); /* наш граф не нашёл — не блокируем v32 */
+   var shortMax=460*gSC();
+   if(r.length<=shortMax){
+    /* те же проверки, что в v32 applyFleetMove */
+    var portOk=true;
+    try{portOk=(typeof isPort==='function')?isPort(to):true}catch(e){}
+    if(!portOk)return prev(ci,fleetId,to);
+    var turnNow=0;try{turnNow=turn}catch(e){}
+    if(f.movedTurn===turnNow)return prev(ci,fleetId,to);
+    f.at=to;f.movedTurn=turnNow;f.blockade=false;
+    sailAnims.push({pts:r.pts,t0:nowMs(),dur:2600,owner:ci});
+    try{
+     if(typeof log==='function')
+      log('⚓ '+sName(to),
+       typeof isHumanCountry==='function'?isHumanCountry(ci):false);
+    }catch(e){}
+    return f;
+   }
+   var res=prev(ci,fleetId,to);
+   if(res&&typeof res==='object'&&f.convoy){
+    var frac=f.convoy.length?f.convoy.progress/f.convoy.length:0;
+    f.convoy.pts=r.pts.map(function(p){return [Math.round(p[0]),Math.round(p[1])]});
+    f.convoy.length=Math.round(r.length);
+    f.convoy.progress=Math.round(frac*r.length);
+    f.convoy.turnsTotal=Math.max(1,Math.ceil(r.length/(620*gSC())));
+    f.convoy.v34=1;
+   }else if(res&&typeof res==='object'&&f.at===to){
+    /* v32 счёл переход коротким по своему пути — анимация наша */
+    sailAnims.push({pts:r.pts,t0:nowMs(),dur:2600,owner:ci});
+   }
+   return res;
+  }catch(e){return prev(ci,fleetId,to)}
+ };
+});
+/* торговля: цена/дистанция морского маршрута — по водному пути;
+   спасение, если v32 пути не нашёл, а наш граф нашёл */
+hook('validateRoute',function(prev){
+ return function(owner,from,to,good){
+  var v;
+  try{v=prev(owner,from,to,good)}catch(e){v=null}
+  try{
+   var bothPorts=false;
+   try{bothPorts=typeof isPort==='function'&&isPort(from)&&isPort(to)}catch(e){}
+   if(!bothPorts)return v;
+   if(v&&typeof v==='object'&&v.kind==='sea'){
+    var r=route(from,to);
+    if(r){
+     v.dist=Math.round(r.length);
+     v.cost=Math.round(18+r.length*0.045/gSC());
+     try{
+      if(typeof C!=='undefined'&&C[owner]&&C[owner].money<v.cost)
+       return 'Нужно 💰'+v.cost+' на открытие маршрута';
+     }catch(e){}
+    }
+    return v;
+   }
+   if(typeof v==='string'){
+    var r2=route(from,to);
+    if(!r2)return v;
+    /* повторяем базовые проверки v32, иначе не спасаем */
+    var ok=true;
+    try{
+     var dest=S[to].owner;
+     ok=S[from].owner===owner&&!atWar(owner,dest)&&!hasEmbargo(owner,dest)&&
+      (dest===owner||hasTrade(owner,dest))&&
+      !routes.some(function(x){return x.owner===owner&&x.from===from&&
+       x.to===to&&x.good===good});
+     if(ok){
+      var fromRoutes=routes.filter(function(x){
+       return x.from===from&&routeStatus(x).ok}).length;
+      var maxFrom=1+cityBuild(from).market+cityBuild(from).port;
+      ok=fromRoutes<maxFrom;
+     }
+    }catch(e){ok=false}
+    if(!ok)return v;
+    var cost=Math.round(18+r2.length*0.045/gSC());
+    try{
+     if(typeof C!=='undefined'&&C[owner]&&C[owner].money<cost)
+      return 'Нужно 💰'+cost+' на открытие маршрута';
+    }catch(e){}
+    return {kind:'sea',cost:cost,dist:Math.round(r2.length)};
+   }
+   return v;
+  }catch(e){return v}
+ };
+});
+hook('routeCost',function(prev){
+ return function(from,to,kind){
+  try{
+   if(kind==='sea'){
+    var r=routeCached(from,to);
+    if(r===undefined){queueRoute(from,to);return prev(from,to,kind)}
+    if(r)return Math.round(18+r.length*0.045/gSC());
+   }
+  }catch(e){}
+  return prev(from,to,kind);
+ };
+});
+hook('applyCreateRoute',function(prev){
+ return function(owner,from,to,good){
+  var r=prev(owner,from,to,good);
+  try{
+   if(r&&typeof r==='object'&&r.kind==='sea'){
+    var rt=route(from,to);
+    if(rt){r.pathLen=Math.round(rt.length);r.v34=1}
+   }
+  }catch(e){}
+  return r;
+ };
+});
+/* старые сохранения: конвой с прямыми/чужими точками переложить на воду */
+hook('restore',function(prev){
+ return function(snap){
+  var res=prev(snap);
+  try{
+   sailAnims=[];clearPreview();
+   var list=(typeof fleets!=='undefined')?fleets:[];
+   list.forEach(function(f){
+    if(!f.convoy||f.convoy.from===undefined||f.convoy.to===undefined)return;
+    var r=route(f.convoy.from,f.convoy.to);
+    if(!r)return;
+    var frac=f.convoy.length?f.convoy.progress/f.convoy.length:0;
+    f.convoy.pts=r.pts.map(function(p){return [Math.round(p[0]),Math.round(p[1])]});
+    f.convoy.length=Math.round(r.length);
+    f.convoy.progress=Math.round(frac*r.length);
+    f.convoy.turnsTotal=Math.max(1,Math.ceil(r.length/(620*gSC())));
+    f.convoy.v34=1;
+   });
+  }catch(e){}
+  return res;
+ };
+});
+hook('setDataset',function(prev){
+ return function(m){
+  var res=prev(m);
+  try{
+   sailAnims=[];clearPreview();
+   routeCache={};routeCacheSize=0;offshoreCache={};
+  }catch(e){}
+  return res;
+ };
+});
+/* превью при выборе порта назначения в панели флота */
+hook('openFleetPanel',function(prev){
+ return function(){
+  var res=prev.apply(this,arguments);
+  try{
+   if(typeof document==='undefined')return res;
+   var sels=document.querySelectorAll('select[id^="fleetDest"],select[id^="convoyDest"]');
+   sels.forEach(function(sel){
+    if(sel.__v34)return;
+    sel.__v34=1;
+    sel.addEventListener('change',function(){
+     try{
+      var id=+String(sel.id).replace(/\D+/g,'');
+      var f=(typeof fleets!=='undefined'?fleets:[]).find(function(x){return x.id===id});
+      if(f)preview(f.at,+sel.value);
+     }catch(e){}
+    });
+   });
+  }catch(e){}
+  return res;
+ };
+});
+
+/* ---------- отрисовка: корабли/торговля/конвои по нашим путям ---------- */
+function drawPathLine(ctx,toScreen,rect,pts,style,width,dash,offset){
+ if(!pts||pts.length<2)return;
+ var shifts=gMode()==='world'?[-7200,0,7200]:[0];
+ ctx.save();
+ ctx.strokeStyle=style;ctx.lineWidth=width||2;
+ if(dash){ctx.setLineDash(dash);ctx.lineDashOffset=offset||0}
+ shifts.forEach(function(sh){
+  var scr=pts.map(function(p){return toScreen(p[0]+sh,p[1])});
+  var x0=1e18,x1=-1e18,y0=1e18,y1=-1e18;
+  scr.forEach(function(s){
+   if(s[0]<x0)x0=s[0];if(s[0]>x1)x1=s[0];
+   if(s[1]<y0)y0=s[1];if(s[1]>y1)y1=s[1];});
+  if(x1<-40||x0>rect.width+40||y1<-40||y0>rect.height+40)return;
+  ctx.beginPath();
+  scr.forEach(function(s,k){if(k)ctx.lineTo(s[0],s[1]);else ctx.moveTo(s[0],s[1])});
+  ctx.stroke();
+ });
+ ctx.restore();
+}
+function drawIcon(ctx,toScreen,rect,x,y,txt,label){
+ if(gMode()==='world')x=((x%7200)+7200)%7200;
+ var s=toScreen(x,y);
+ if(s[0]<-30||s[1]<-30||s[0]>rect.width+30||s[1]>rect.height+30)return;
+ ctx.font='15px system-ui';ctx.textAlign='center';
+ ctx.fillStyle='rgba(10,16,26,.74)';
+ ctx.beginPath();ctx.arc(s[0],s[1],11,0,7);ctx.fill();
+ ctx.fillText(txt,s[0],s[1]+5);
+ if(label){ctx.font='bold 10px system-ui';ctx.fillStyle='#fff';
+  ctx.fillText(label,s[0],s[1]-14)}
+}
+var drawErrLogged=false;
+hook('drawTradeRoutes',function(prev){
+ return function(ctx,toScreen,rect,now){
+  var isStarted=false;
+  try{isStarted=(typeof started!=='undefined'&&started)}catch(e){}
+  if(!isStarted)return prev(ctx,toScreen,rect,now);
+  var savedRoutes=null,savedFleets=null,haveW3=false;
+  try{
+   savedRoutes=(typeof routes!=='undefined')?routes:null;
+   savedFleets=(typeof fleets!=='undefined')?fleets:null;
+   haveW3=(typeof W3!=='undefined'&&!!W3);
+   /* нижние слои (v32/rail31/world3) рисуют рельсы/армии/воздух/плацдармы,
+      но не корабли: торговлю и флоты прячем и рисуем сами по воде.
+      W3.shipsSail (прямая анимация world3) забираем в наши sailAnims. */
+   if(haveW3&&Array.isArray(W3.shipsSail)&&W3.shipsSail.length){
+    W3.shipsSail.forEach(function(sh){
+     if(sh&&sh.from!==undefined&&sh.to!==undefined&&!sh.__v34){
+      var r=routeCached(sh.from,sh.to);
+      if(r===undefined){queueRoute(sh.from,sh.to);return}
+      if(r)sailAnims.push({pts:r.pts,t0:nowMs(),dur:2600,owner:sh.owner});
+     }
+    });
+    W3.shipsSail=[];
+   }
+   if(savedRoutes!==null)routes=[];
+   if(savedFleets!==null)fleets=[];
+   try{prev(ctx,toScreen,rect,now)}
+   finally{
+    if(savedRoutes!==null)routes=savedRoutes;
+    if(savedFleets!==null)fleets=savedFleets;
+   }
+  }catch(e){
+   try{
+    if(savedRoutes!==null)routes=savedRoutes;
+    if(savedFleets!==null)fleets=savedFleets;
+   }catch(e2){}
+   if(!drawErrLogged){drawErrLogged=true;
+    try{console.warn('v34-naval draw fallback',e)}catch(e3){}}
+   return;
+  }
+  try{
+   var p=-1;
+   try{p=(typeof player==='function')?player():-1}catch(e){}
+   ctx.save();ctx.textAlign='center';
+   /* торговые маршруты */
+   var rlist=savedRoutes||[];
+   for(var ri=0;ri<rlist.length;ri++){
+    var r=rlist[ri];
+    try{
+     if(r.owner!==p&&S[r.to].owner!==p)continue;
+     var st=(typeof routeStatus==='function')?routeStatus(r):{ok:true};
+     var pts=null,len=0;
+     if(r.kind==='sea'){
+      var rt=routeCached(r.from,r.to);
+      if(rt===undefined){queueRoute(r.from,r.to);continue}
+      if(!rt)continue;
+      pts=rt.pts;len=rt.length;
+     }else{
+      var lp=null;
+      try{
+       if(typeof window!=='undefined'&&window.V32&&window.V32.landPathCities)
+        lp=window.V32.landPathCities(r.from,r.to);
+      }catch(e){}
+      pts=lp?lp.pts:[cityPt(r.from),cityPt(r.to)];
+      len=lp?lp.length:pathLength(pts);
+     }
+     if(!pts)continue;
+     drawPathLine(ctx,toScreen,rect,pts,
+      st.ok?(r.kind==='sea'?'rgba(110,200,255,.75)':'rgba(240,192,64,.7)')
+           :'rgba(160,160,160,.4)',
+      2.3,[6,5],-now/90);
+     if(st.ok&&len>0){
+      var f=((now/14000)+((r.id||0)*0.31))%1;
+      var pt=pointAlong(pts,len*f);
+      if(pt)drawIcon(ctx,toScreen,rect,pt[0],pt[1],r.kind==='sea'?'⛵':'🐫');
+     }
+    }catch(e){}
+   }
+   /* флоты и конвои */
+   var flist=savedFleets||[];
+   for(var fi=0;fi<flist.length;fi++){
+    var fl=flist[fi];
+    try{
+     var cnt=(typeof fleetShipsCount==='function')?fleetShipsCount(fl):1;
+     if(!cnt)continue;
+     if(fl.convoy&&fl.convoy.pts&&fl.convoy.pts.length>1){
+      if(fl.owner===p)
+       drawPathLine(ctx,toScreen,rect,fl.convoy.pts,
+        'rgba(120,220,255,.65)',2.4,[8,6],-now/70);
+      var pt2=pointAlong(fl.convoy.pts,
+       Math.min(fl.convoy.progress||0,fl.convoy.length||0));
+      if(pt2)drawIcon(ctx,toScreen,rect,pt2[0],pt2[1],
+       fl.cargo>0?'⛴️':'🚢',
+       fl.cargo>0?String(fl.cargo):String(cnt));
+     }else if(fl.at!==undefined&&fl.at>=0){
+      var off=offshore(fl.at);
+      if(off)drawIcon(ctx,toScreen,rect,off[0],off[1],'🚢',String(cnt));
+     }
+    }catch(e){}
+   }
+   /* короткие переходы — по воде, с интерполяцией вдоль пути */
+   var tNow=nowMs();
+   sailAnims=sailAnims.filter(function(sa){
+    var f=(tNow-sa.t0)/sa.dur;
+    if(f>=1)return false;
+    var pt=pointAlong(sa.pts,pathLength(sa.pts)*Math.max(0,f));
+    if(pt)drawIcon(ctx,toScreen,rect,pt[0],pt[1],'🚢');
+    return true;
+   });
+   /* превью маршрута */
+   if(previewPts&&Date.now()<previewUntil){
+    drawPathLine(ctx,toScreen,rect,previewPts,
+     'rgba(140,230,255,.95)',3,[2,6],-now/60);
+    [previewPts[0],previewPts[previewPts.length-1]].forEach(function(pt){
+     if(!pt)return;
+     var s=toScreen(pt[0],pt[1]);
+     ctx.strokeStyle='rgba(140,230,255,.95)';ctx.lineWidth=2;
+     ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.stroke();
+    });
+   }else if(previewPts)previewPts=null;
+   ctx.restore();
+  }catch(e){
+   try{ctx.restore()}catch(e2){}
+   if(!drawErrLogged){drawErrLogged=true;
+    try{console.warn('v34-naval draw layer',e)}catch(e3){}}
+  }
+ };
+});
+
+/* ---------- самопроверка для тестов ---------- */
+function selfTest(){
+ var m=gMode(),pairs;
+ if(m==='trojan')
+  pairs=[['Пирей','Абидос'],['Пирей','Родос'],['Кносс','Тир'],
+   ['Итака','Пилос'],['Абидос','Саламин Кипрский']];
+ else if(m==='europe')
+  pairs=[['Одесса','Лондон'],['Одесса','Афины'],['Гамбург','Хельсинки'],
+   ['Лиссабон','Генуя']];
+ else
+  pairs=[['Одесса','Нью-Йорк'],['Одесса','Афины'],['Александрия','Мумбаи'],
+   ['Одесса','Сингапур'],['Гамбург','Хельсинки'],['Майами','Лос-Анджелес'],
+   ['Лондон','Нью-Йорк'],['Кейптаун','Сидней']];
+ var out=pairs.map(function(pr){
+  var r=route(pr[0],pr[1]);
+  return {from:pr[0],to:pr[1],ok:!!r&&r.landSamples===0,
+   length:r?r.length:null,via:r?r.via:null,source:r?r.source:null,
+   landSamples:r?r.landSamples:null,totalSamples:r?r.totalSamples:null,
+   landRun:r?r.landRun:null,pts:r?r.pts.length:null};
+ });
+ if(m==='world'){
+  var noSuez=route('Александрия','Мумбаи',{avoid:['suez']});
+  out.push({from:'Александрия',to:'Мумбаи',avoid:'suez',
+   ok:!!noSuez&&noSuez.landSamples===0,length:noSuez?noSuez.length:null,
+   via:noSuez?noSuez.via:null,landSamples:noSuez?noSuez.landSamples:null});
+  var noBos=route('Одесса','Афины',{avoid:['bosphorus','dardanelles'],
+   noFallback:true});
+  out.push({from:'Одесса',to:'Афины',avoid:'bosphorus+dardanelles',
+   ok:noBos===null,length:noBos?noBos.length:null});
+ }
+ return out;
+}
+
+try{
+ if(typeof document!=='undefined'&&document.addEventListener){
+  document.addEventListener('DOMContentLoaded',function(){
+   var warm=function(){try{buildGrid(null)}catch(e){}};
+   if(typeof window!=='undefined'&&window.requestIdleCallback)
+    window.requestIdleCallback(warm,{timeout:4000});
+   else setTimeout(warm,2500);
+  });
+ }
+}catch(e){}
+var api={
+ version:VERSION,
+ route:route,
+ routePts:function(from,to,opts){var r=route(from,to,opts);return r?r.pts:null},
+ preview:preview,clearPreview:clearPreview,
+ isLand:isLand,isWater:isWater,
+ validate:function(pts,from,to){
+  var a=from!==undefined?resolveEnd(from):null;
+  var b=to!==undefined?resolveEnd(to):null;
+  return validatePts(pts,a?a.pt:null,b?b.pt:null,activeChains(null));
+ },
+ pointAlong:pointAlong,pathLength:pathLength,
+ offshore:function(i){return offshore(i)},
+ selfTest:selfTest,
+ debug:function(from,to){
+  var a=resolveEnd(from),b=resolveEnd(to);
+  if(!a||!b)return {err:'resolve',a:!!a,b:!!b};
+  var G=buildGrid(null);ensureCellNodes(G);
+  var offA=offshoreFor(a),offB=offshoreFor(b);
+  var chainLinks={};
+  G.nodes.forEach(function(nd,ni){
+   if(nd.name)chainLinks[nd.name]=(chainLinks[nd.name]||0)+
+    (G.nodeCells[ni].length?1:0)+'/'+1;
+  });
+  return {mode:gMode(),fromPt:a.pt,toPt:b.pt,offA:offA,offB:offB,
+   fromLand:isLand(a.pt[0],a.pt[1]),toLand:isLand(b.pt[0],b.pt[1]),
+   offALand:offA?isLand(offA[0],offA[1]):null,
+   offBLand:offB?isLand(offB[0],offB[1]):null,
+   accessA:offA?accessAdj(G,offA).length:0,
+   accessB:offB?accessAdj(G,offB).length:0,
+   buildMs:G.buildMs,waterCells:G.waterCells,nodes:G.nodes.length};
+ },
+ stats:function(){
+  var G=null;
+  try{G=buildGrid(null)}catch(e){}
+  return {version:VERSION,mode:gMode(),
+   waypoints:WAYPOINT_COUNT,chains:CHAINS.length,
+   seaPoints:SEA_PTS.length,
+   gridCells:G?G.gw*G.gh:0,waterCells:G?G.waterCells:0,
+   graphNodes:G?G.nodes.length:0,cell:G?G.cell:cellSize(),
+   buildMs:G?G.buildMs:lastBuildMs,lastRouteMs:lastRouteMs,
+   cacheSize:routeCacheSize};
+ },
+ get waypointCount(){return WAYPOINT_COUNT},
+ get chainCount(){return CHAINS.length}
+};
+try{
+ if(typeof window!=='undefined')window.__v34Naval=api;
+}catch(e){}
+try{
+ if(typeof globalThis!=='undefined')globalThis.__v34Naval=api;
+}catch(e){}
+})();
+
+/* ===== МИРОФРОНТ v3.4 (модуль A): карта — скорость, названия стран, здания =====
+   Отдельный модуль, грузится ПОСЛЕДНИМ (после perf332.js). Ничего не правит
+   в чужих файлах: только оборачивает существующие функции и добавляет свой
+   canvas-оверлей поверх карты (#mf34Canvas, pointer-events:none).
+
+   Что внутри:
+   1) Скорость жестов. Раньше каждый pointermove/wheel сразу менял viewBox
+      (перерастеризация ~1178 путей + тысяч подписей), тяжёлая часть вида
+      (applyViewHeavy: столкновения подписей) могла идти каждый кадр щипка,
+      а canvas-оверлей маршрутов перерисовывался каждые 33 мс прямо во время
+      жеста. Теперь: applyView без force коалесится в один вызов на кадр
+      (сама view мутирует сразу, откладывается только DOM), на время жеста
+      прячутся подписи городов/бейджи/шельф/оверлей маршрутов и тяжёлая
+      часть вида откладывается до конца жеста (+120 мс), перерисовка
+      маршрутов во время жеста пропускается (кроме активных волн атак).
+      Наш оверлей при этом не пропадает: он едет за картой дешёвым CSS
+      transform (translate+scale от снимка вида) и перерисовывается один раз
+      после жеста. Кнопки: мгновенный отклик на pointerdown (класс + :active),
+      touch-action:manipulation (нет задержки тапа), а тяжёлый showPanel,
+      вызванный именно кликом, откладывается на один кадр, чтобы нажатие
+      успело отрисоваться до зависания на построении панели.
+   2) Названия стран на карте: экранный размер, ярусы по фактической ширине
+      территории на экране (крупные страны видны на мировом зуме, мелкие —
+      только вблизи), столкновения между собой и с подписями городов.
+      Подпись ставится по ВЛАДЕЛЬЦУ территории (R[i].owner): захваченный
+      кусок чужой страны получает подпись захватчика (отдельный кластер),
+      мёртвые страны (C[ci].alive===false) и нейтральные руины не подписываются.
+      Крым в данных — регион Украины, подпись там будет украинской стороной,
+      как и вся карта. Имена: RU из данных, EN/UK/FR через window.trText
+      (v32-lang: имена стран по кодам), для Троянской эпохи — свой словарь.
+   3) Здания на карте маленькими чипами под городом: завод/аэродром/порт/
+      крепость/вокзал/храм/агора и т.д. из существующих данных
+      (S[i].build, S[i].fort, isPort(i), W3.cities[i], W3.myth.cities[i]).
+      Только средний/ближний зум, столкновения, лимиты, тултип по наведению/
+      тапу, легенда для справки (MF34.legend()/openLegend()). В Троянской
+      эпохе — только храм/агора/оракул/гимнасий/верфь/лабиринт/порт/укрепления:
+      никаких заводов, аэродромов и вокзалов.
+   Все новые строки — EN/RU/UK/FR в словаре D ниже. */
+(function () {
+'use strict';
+
+/* ---------- язык и словарь ---------- */
+function lang() {
+  try {
+    var l = localStorage.getItem('mf_lang');
+    return (l === 'ru' || l === 'uk' || l === 'fr' || l === 'en') ? l : 'en';
+  } catch (e) { return 'en'; }
+}
+var D = {
+  legendTitle: {en: '🗺 Map symbols', ru: '🗺 Обозначения на карте',
+    uk: '🗺 Позначення на карті', fr: '🗺 Symboles de la carte'},
+  legendHow: {en: 'Country names appear as you zoom in. Building icons show under cities at medium and close zoom; hover or tap an icon to see what it is. A captured land is labelled with its new owner.',
+    ru: 'Названия стран появляются при приближении. Значки зданий видны под городами на среднем и ближнем зуме; наведи или тапни значок, чтобы увидеть, что это. Захваченная земля подписана именем нового владельца.',
+    uk: 'Назви країн з’являються при наближенні. Значки будівель видно під містами на середньому та близькому зумі; наведи або тапни значок, щоб побачити, що це. Захоплена земля підписана іменем нового власника.',
+    fr: 'Les noms des pays apparaissent en zoomant. Les icônes de bâtiments se montrent sous les villes au zoom moyen et proche ; survole ou touche une icône pour voir ce que c’est. Une terre conquise porte le nom de son nouveau propriétaire.'},
+  level: {en: 'level', ru: 'уровень', uk: 'рівень', fr: 'niveau'},
+  building: {en: 'under construction', ru: 'строится', uk: 'будується', fr: 'en construction'},
+  naturalPort: {en: 'port city', ru: 'портовый город', uk: 'портове місто', fr: 'ville portuaire'},
+  b_factory: {en: 'Factory', ru: 'Завод', uk: 'Завод', fr: 'Usine'},
+  b_airfield: {en: 'Airfield', ru: 'Аэродром', uk: 'Аеродром', fr: 'Aérodrome'},
+  b_port: {en: 'Port', ru: 'Порт', uk: 'Порт', fr: 'Port'},
+  b_fortress: {en: 'Fortress', ru: 'Крепость', uk: 'Фортеця', fr: 'Forteresse'},
+  b_fort: {en: 'Fortifications', ru: 'Укрепления', uk: 'Укріплення', fr: 'Fortifications'},
+  b_station: {en: 'Railway station', ru: 'Вокзал', uk: 'Вокзал', fr: 'Gare'},
+  b_market: {en: 'Market', ru: 'Рынок', uk: 'Ринок', fr: 'Marché'},
+  b_warehouse: {en: 'Warehouse', ru: 'Склад', uk: 'Склад', fr: 'Entrepôt'},
+  b_university: {en: 'University', ru: 'Университет', uk: 'Університет', fr: 'Université'},
+  b_temple: {en: 'Temple', ru: 'Храм', uk: 'Храм', fr: 'Temple'},
+  b_agora: {en: 'Agora', ru: 'Агора', uk: 'Агора', fr: 'Agora'},
+  b_oracle: {en: 'Oracle of Delphi', ru: 'Оракул Дельф', uk: 'Оракул Дельф', fr: 'Oracle de Delphes'},
+  b_gymnasium: {en: 'Gymnasium', ru: 'Гимнасий', uk: 'Гімнасій', fr: 'Gymnase'},
+  b_shipyard: {en: 'Shipyard', ru: 'Верфь', uk: 'Верф', fr: 'Chantier naval'},
+  b_labyrinth: {en: 'Labyrinth', ru: 'Лабиринт', uk: 'Лабіринт', fr: 'Labyrinthe'},
+  b_company: {en: 'Company HQ', ru: 'Штаб компании', uk: 'Штаб компанії', fr: 'Siège d’entreprise'},
+  b_wonder: {en: 'Wonder', ru: 'Чудо', uk: 'Диво', fr: 'Merveille'},
+  b_constr: {en: 'Under construction', ru: 'Строительство', uk: 'Будівництво', fr: 'Construction'}
+};
+function L(k) { var r = D[k]; return r ? (r[lang()] || r.en) : k; }
+
+/* короткие имена для длинных названий (иначе не влезают на карту) */
+var SHORT = {
+  USA: {en: 'USA', ru: 'США', uk: 'США', fr: 'États-Unis'},
+  GBR: {en: 'Britain', ru: 'Британия', uk: 'Британія', fr: 'Royaume-Uni'},
+  ARE: {en: 'UAE', ru: 'ОАЭ', uk: 'ОАЕ', fr: 'Émirats arabes'},
+  COD: {en: 'DR Congo', ru: 'ДР Конго', uk: 'ДР Конго', fr: 'RD Congo'},
+  COG: {en: 'Congo', ru: 'Конго', uk: 'Конго', fr: 'Congo'},
+  DOM: {en: 'Dominican Rep.', ru: 'Доминиканская Респ.', uk: 'Домініканська Респ.', fr: 'Rép. dominicaine'},
+  BIH: {en: 'Bosnia', ru: 'Босния', uk: 'Боснія', fr: 'Bosnie'},
+  MKD: {en: 'N. Macedonia', ru: 'Сев. Македония', uk: 'Пн. Македонія', fr: 'Macédoine du Nord'},
+  STP: {en: 'São Tomé', ru: 'Сан-Томе', uk: 'Сан-Томе', fr: 'São Tomé'},
+  CPV: {en: 'Cabo Verde', ru: 'Кабо-Верде', uk: 'Кабо-Верде', fr: 'Cap-Vert'},
+  KNA: {en: 'St Kitts', ru: 'Сент-Китс', uk: 'Сент-Кітс', fr: 'Saint-Kitts'},
+  VCT: {en: 'St Vincent', ru: 'Сент-Винсент', uk: 'Сент-Вінсент', fr: 'Saint-Vincent'},
+  ATG: {en: 'Antigua', ru: 'Антигуа', uk: 'Антигуа', fr: 'Antigua'},
+  TTO: {en: 'Trinidad', ru: 'Тринидад', uk: 'Тринідад', fr: 'Trinité'},
+  CAF: {en: 'Central Africa', ru: 'Центральная Африка', uk: 'Центральна Африка', fr: 'Centrafrique'},
+  GNQ: {en: 'Eq. Guinea', ru: 'Экв. Гвинея', uk: 'Екв. Гвінея', fr: 'Guinée équat.'}
+};
+/* царства Троянской эпохи: код -> [en, uk, fr] (ru — из данных) */
+var TROJAN_NAMES = {
+  MYC: ['Mycenae', 'Мікени', 'Mycènes'], SPA: ['Sparta', 'Спарта', 'Sparte'],
+  ATH: ['Athens', 'Афіни', 'Athènes'], THE: ['Thebes', 'Фіви', 'Thèbes'],
+  COR: ['Corinth', 'Коринф', 'Corinthe'], ARG: ['Argos', 'Аргос', 'Argos'],
+  PYL: ['Pylos', 'Пілос', 'Pylos'], ITH: ['Ithaca', 'Ітака', 'Ithaque'],
+  THS: ['Thessaly', 'Фессалія', 'Thessalie'], EPI: ['Epirus', 'Епір', 'Épire'],
+  THR: ['Thrace', 'Фракія', 'Thrace'], CRE: ['Crete', 'Крит', 'Crète'],
+  TRO: ['Troy', 'Троя', 'Troie'], ION: ['Ionia', 'Іонія', 'Ionie'],
+  LYD: ['Lydia', 'Лідія', 'Lydie'], PHR: ['Phrygia', 'Фригія', 'Phrygie'],
+  CAR: ['Caria-Lycia', 'Карія-Лікія', 'Carie-Lycie'], RHO: ['Rhodes', 'Родос', 'Rhodes'],
+  CYP: ['Cyprus', 'Кіпр', 'Chypre'], PHO: ['Phoenicia', 'Фінікія', 'Phénicie'],
+  EGY: ['Egypt', 'Єгипет', 'Égypte']
+};
+/* столицы Троянской эпохи для тултипов: ru -> [en, uk, fr] */
+var TROJAN_CITIES = {
+  'Микены': ['Mycenae', 'Мікени', 'Mycènes'], 'Спарта': ['Sparta', 'Спарта', 'Sparte'],
+  'Афины': ['Athens', 'Афіни', 'Athènes'], 'Фивы': ['Thebes', 'Фіви', 'Thèbes'],
+  'Коринф': ['Corinth', 'Коринф', 'Corinthe'], 'Аргос': ['Argos', 'Аргос', 'Argos'],
+  'Пилос': ['Pylos', 'Пілос', 'Pylos'], 'Итака': ['Ithaca', 'Ітака', 'Ithaque'],
+  'Иолк': ['Iolcus', 'Іолк', 'Iolcos'], 'Додона': ['Dodona', 'Додона', 'Dodone'],
+  'Абдеры': ['Abdera', 'Абдери', 'Abdère'], 'Кносс': ['Knossos', 'Кносс', 'Cnossos'],
+  'Троя': ['Troy', 'Троя', 'Troie'], 'Милет': ['Miletus', 'Мілет', 'Milet'],
+  'Сарды': ['Sardis', 'Сарди', 'Sardes'], 'Гордион': ['Gordium', 'Гордіон', 'Gordion'],
+  'Галикарнас': ['Halicarnassus', 'Галікарнас', 'Halicarnasse'],
+  'Родос': ['Rhodes', 'Родос', 'Rhodes'],
+  'Саламин Кипрский': ['Salamis (Cyprus)', 'Саламін (Кіпр)', 'Salamine (Chypre)'],
+  'Тир': ['Tyre', 'Тір', 'Tyr'], 'Пи-Рамсес': ['Pi-Ramesses', 'Пі-Рамсес', 'Pi-Ramsès']
+};
+
+/* ---------- настройки и счётчики ---------- */
+function lsOn(k) { try { return localStorage.getItem(k) !== '0'; } catch (e) { return true; } }
+var cfg = {
+  perf: lsOn('mf34_perf'), labels: lsOn('mf34_labels'), buildings: lsOn('mf34_buildings'),
+  gestureEndMs: 120
+};
+var perf = {
+  applyViewCalls: 0, applyViewCoalesced: 0, heavyDeferred: 0, heavyRuns: 0,
+  routeDrawSkipped: 0, gestures: 0, pressFeedbacks: 0, panelDeferred: 0,
+  redraws: 0, lastRedrawMs: 0, avgRedrawMs: 0, lastLabels: 0, lastChips: 0,
+  lastHeavyMs: 0
+};
+function now() { return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(); }
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function isTrojan() { try { return typeof mapMode !== 'undefined' && mapMode === 'trojan'; } catch (e) { return false; } }
+function perfModeOn() { try { return typeof perfOn === 'function' && perfOn(); } catch (e) { return false; } }
+
+/* ---------- DOM: стили, canvas, тултип ---------- */
+var wrap = null, canvas = null, ctx = null, tip = null;
+function injectDom() {
+  wrap = document.getElementById('mapWrap');
+  if (!wrap || document.getElementById('mf34Canvas')) return !!wrap;
+  var st = document.createElement('style');
+  st.id = 'mf34Style';
+  st.textContent =
+    '#mf34Canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;transform-origin:0 0}' +
+    '#mf34Tip{position:absolute;z-index:6;pointer-events:none;display:none;background:rgba(10,16,26,.94);' +
+    'border:1px solid #b8860b;border-radius:8px;padding:6px 9px;font-size:12.5px;line-height:1.45;color:#eef3fa;max-width:230px}' +
+    '#labelG,#stackG,#shelfG,#waveCanvas{transition:opacity .14s ease}' +
+    '#mapWrap.mf34-gesturing #labelG,#mapWrap.mf34-gesturing #stackG,' +
+    '#mapWrap.mf34-gesturing #shelfG,#mapWrap.mf34-gesturing #waveCanvas{transition:none;opacity:0}' +
+    'button{touch-action:manipulation}' +
+    'button:active:not(:disabled),button.mf34-press:not(:disabled){filter:brightness(1.3);transform:translateY(1px)}';
+  document.head.appendChild(st);
+  canvas = document.createElement('canvas');
+  canvas.id = 'mf34Canvas';
+  var wave = document.getElementById('waveCanvas');
+  if (wave && wave.parentNode === wrap) wrap.insertBefore(canvas, wave.nextSibling);
+  else wrap.appendChild(canvas);
+  ctx = canvas.getContext('2d');
+  tip = document.createElement('div');
+  tip.id = 'mf34Tip';
+  wrap.appendChild(tip);
+  return true;
+}
+
+/* ---------- обёртки чужих функций (лексические глобалы той же страницы) ---------- */
+function wrapFn(name, make) {
+  try {
+    var orig = eval(name); /* eslint-disable-line no-eval */
+    if (typeof orig !== 'function' || orig._mf34) return null;
+    var fn = make(orig);
+    fn._mf34 = true;
+    eval(name + ' = fn'); /* eslint-disable-line no-eval */
+    try { window[name] = fn; } catch (e) {}
+    return orig;
+  } catch (e) { return null; }
+}
+
+/* ---------- жест: состояние ---------- */
+var gesturing = false, gestureTimer = 0, lastInputAt = -1e9, pointersDown = 0;
+var gestureSnap = null; /* вид на старте жеста для transform-only зума */
+var heavyDeferred = false, origHeavy = null, origApplyView = null;
+function noteGesture() {
+  lastInputAt = now();
+  if (!gesturing) {
+    gesturing = true; perf.gestures++;
+    if (wrap) wrap.classList.add('mf34-gesturing');
+    hideTip();
+  }
+  clearTimeout(gestureTimer);
+  gestureTimer = setTimeout(endGesture, cfg.gestureEndMs);
+}
+function endGesture() {
+  if (!gesturing) return;
+  gesturing = false;
+  if (wrap) wrap.classList.remove('mf34-gesturing');
+  /* transform-only зум закончился: один настоящий пересчёт вида */
+  if (gestureSnap) {
+    gestureSnap = null;
+    try { var m = document.getElementById('map'); if (m) m.style.transform = ''; } catch (e) {}
+    if (origApplyView) { try { origApplyView(true); } catch (e) {} }
+  }
+  /* тяжёлая часть вида была отложена — выполнить один раз с текущим видом */
+  if (heavyDeferred && origHeavy) {
+    heavyDeferred = false;
+    runHeavy(origHeavy);
+  }
+  scheduleRedraw();
+}
+function runHeavy(fn) {
+  var t0 = now();
+  try {
+    var scale = (typeof mapScale === 'function') ? mapScale() : 1;
+    var tier = '';
+    try {
+      tier = [3, 2, 1, 0].map(function (t) { return labelTier(t, scale) ? 1 : 0; }).join('') + zoomTier(scale);
+    } catch (e) {}
+    fn(scale, tier);
+  } catch (e) {}
+  perf.heavyRuns++; perf.lastHeavyMs = +(now() - t0).toFixed(2);
+}
+
+/* ---------- 1) скорость: applyView / applyViewHeavy / маршруты / панели / кнопки ---------- */
+var viewRaf = 0, forceHeavy = false;
+function installPerf() {
+  origApplyView = wrapFn('applyView', function (orig) {
+    return function (force) {
+      perf.applyViewCalls++;
+      if (!cfg.perf || force) {
+        if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; }
+        forceHeavy = !!force;
+        try { return orig.apply(this, arguments); }
+        finally { forceHeavy = false; if (force) scheduleRedraw(); }
+      }
+      /* жест или инерция после жеста — прячем детали до конца */
+      if (pointersDown > 0 || now() - lastInputAt < 700) noteGesture(); /* инерция после жеста */
+      /* v3.4: во время жеста НЕ трогаем viewBox (перерастеризация ~10 тыс.
+         SVG-узлов = лаг зума на полсекунды), карта едет CSS-трансформом,
+         настоящий вид пересчитывается один раз в endGesture */
+      if (gesturing && cfg.perf) {
+        try {
+          if (!gestureSnap) {
+            var vb = (document.getElementById('map') || {}).getAttribute ?
+              document.getElementById('map').getAttribute('viewBox') : null;
+            var p = vb ? vb.split(/[\s,]+/).map(Number) : null;
+            gestureSnap = (p && p.length === 4 && p[2] > 0) ?
+              {x: p[0], y: p[1], w: p[2], h: p[3]} :
+              {x: view.x, y: view.y, w: view.w, h: view.h};
+          }
+          var rect2 = wrapRect(), k = gestureSnap.w / view.w;
+          var tx = rect2.width * (gestureSnap.x - view.x) / view.w;
+          var ty = rect2.height * (gestureSnap.y - view.y) / view.h;
+          var mapEl2 = document.getElementById('map');
+          if (mapEl2) {
+            mapEl2.style.transformOrigin = '0 0';
+            mapEl2.style.transform = 'translate(' + tx.toFixed(1) + 'px,' +
+              ty.toFixed(1) + 'px) scale(' + k.toFixed(4) + ')';
+          }
+          perf.transformZoom = (perf.transformZoom || 0) + 1;
+          followTransform();
+          return;
+        } catch (e) { gestureSnap = null; }
+      }
+      followTransform();
+      if (viewRaf) { perf.applyViewCoalesced++; return; }
+      var self = this;
+      viewRaf = requestAnimationFrame(function () {
+        viewRaf = 0;
+        orig.call(self);
+        followTransform();
+      });
+    };
+  });
+  origHeavy = wrapFn('applyViewHeavy', function (orig) {
+    return function () {
+      if (cfg.perf && gesturing && !forceHeavy) {
+        heavyDeferred = true; perf.heavyDeferred++;
+        return;
+      }
+      var t0 = now();
+      var r = orig.apply(this, arguments);
+      perf.heavyRuns++; perf.lastHeavyMs = +(now() - t0).toFixed(2);
+      scheduleRedraw();
+      return r;
+    };
+  });
+  wrapFn('drawTradeRoutes', function (orig) {
+    return function () {
+      if (cfg.perf && gesturing) {
+        var busy = false;
+        try { busy = (typeof waves !== 'undefined' && waves && waves.length > 0) ||
+                     (typeof nukeFx !== 'undefined' && nukeFx && nukeFx.length > 0); } catch (e) {}
+        if (!busy) { perf.routeDrawSkipped++; return; }
+      }
+      return orig.apply(this, arguments);
+    };
+  });
+  /* тяжёлая панель по клику — на кадр позже, чтобы нажатие отрисовалось.
+     Программные вызовы (не в окне клика) идут синхронно, как раньше. */
+  var pendingPanel = null, panelRaf = 0;
+  function flushPanel() {
+    if (!pendingPanel) return;
+    var p = pendingPanel; pendingPanel = null;
+    if (panelRaf) { cancelAnimationFrame(panelRaf); panelRaf = 0; }
+    p.fn.apply(p.self, p.args);
+  }
+  wrapFn('showPanel', function (orig) {
+    return function () {
+      if (cfg.perf && now() - lastClickAt < 80 && !pendingPanel) {
+        pendingPanel = {fn: orig, self: this, args: Array.prototype.slice.call(arguments)};
+        perf.panelDeferred++;
+        panelRaf = requestAnimationFrame(function () { panelRaf = 0; flushPanel(); });
+        return;
+      }
+      return orig.apply(this, arguments);
+    };
+  });
+  perf._flushPanel = flushPanel;
+}
+
+/* кнопки: мгновенный отклик на pointerdown, клик не трогаем */
+var lastClickAt = 0, pressedBtn = null, pressTimer = 0;
+function installButtons() {
+  document.addEventListener('pointerdown', function (e) {
+    if (perf._flushPanel) perf._flushPanel(); /* состояние панели — до нового нажатия */
+    var b = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (!b || b.disabled) return;
+    pressedBtn = b;
+    b.classList.add('mf34-press');
+    perf.pressFeedbacks++;
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(clearPress, 400);
+  }, {capture: true, passive: true});
+  function clearPress() {
+    if (pressedBtn) pressedBtn.classList.remove('mf34-press');
+    pressedBtn = null;
+  }
+  document.addEventListener('pointerup', clearPress, {capture: true, passive: true});
+  document.addEventListener('pointercancel', clearPress, {capture: true, passive: true});
+  document.addEventListener('click', function () { lastClickAt = now(); },
+    {capture: true, passive: true});
+  if (wrap) {
+    wrap.addEventListener('pointerdown', function () { pointersDown++; },
+      {capture: true, passive: true});
+    wrap.addEventListener('pointermove', function () {
+      if (pointersDown > 0) noteGesture();
+    }, {capture: true, passive: true});
+    var up = function () {
+      pointersDown = Math.max(0, pointersDown - 1);
+      if (pointersDown === 0 && gesturing) { /* финал жеста — через таймер */
+        clearTimeout(gestureTimer);
+        gestureTimer = setTimeout(endGesture, cfg.gestureEndMs);
+      }
+    };
+    wrap.addEventListener('pointerup', up, {capture: true, passive: true});
+    wrap.addEventListener('pointercancel', up, {capture: true, passive: true});
+    /* passive: мы только наблюдаем, preventDefault делает родной обработчик */
+    wrap.addEventListener('wheel', function () { noteGesture(); },
+      {capture: true, passive: true});
+    wrap.addEventListener('pointermove', onTipMove, {passive: true});
+    wrap.addEventListener('pointerleave', hideTip, {passive: true});
+    wrap.addEventListener('pointerdown', onTipTap, {passive: true});
+  }
+}
+
+/* ---------- имена стран и городов ---------- */
+function countryName(ci) {
+  var c = (typeof C !== 'undefined' && C[ci]) || null;
+  if (!c) return '';
+  var lg = lang();
+  if (SHORT[c.code] && SHORT[c.code][lg]) return SHORT[c.code][lg];
+  if (isTrojan() && TROJAN_NAMES[c.code]) {
+    if (lg === 'ru') return c.name;
+    return TROJAN_NAMES[c.code][lg === 'en' ? 0 : lg === 'uk' ? 1 : 2];
+  }
+  if (lg === 'ru') return c.name;
+  try {
+    if (typeof window.trText === 'function') {
+      var t = window.trText(c.name);
+      if (t && (lg === 'uk' || !/[\u0400-\u04FF]/.test(t))) return t;
+    }
+  } catch (e) {}
+  /* запасной путь: EN-имя по индексу из мировых данных, никогда не RU в EN/FR */
+  try {
+    if (typeof W_COUNTRIES !== 'undefined' && typeof W_COUNTRIES_EN !== 'undefined' &&
+        typeof COUNTRIES !== 'undefined' && COUNTRIES === W_COUNTRIES &&
+        W_COUNTRIES_EN[ci] && !/[\u0400-\u04FF]/.test(W_COUNTRIES_EN[ci]))
+      return W_COUNTRIES_EN[ci];
+  } catch (e) {}
+  return c.code || c.name;
+}
+function cityName(i) {
+  var s = SETTLEMENTS[i], name = s[S_NAME], lg = lang();
+  if (lg === 'ru') return name;
+  if (isTrojan() && TROJAN_CITIES[name])
+    return TROJAN_CITIES[name][lg === 'en' ? 0 : lg === 'uk' ? 1 : 2];
+  try {
+    if (typeof window.trText === 'function') {
+      var t = window.trText(name);
+      if (t) return t;
+    }
+  } catch (e) {}
+  return name;
+}
+
+/* ---------- 2) кластеры территории по владельцу ---------- */
+var clusterCache = {key: '', list: []};
+function regionBox(i) {
+  var r = REGIONS[i], bb = null;
+  try {
+    if (typeof regionBBox !== 'undefined' && regionBBox[i]) bb = regionBBox[i];
+  } catch (e) {}
+  if (!bb) return [r[R_CX] - 20, r[R_CY] - 14, r[R_CX] + 20, r[R_CY] + 14];
+  /* полигоны через линию перемены даты (Новая Зеландия, Чукотка, Алеуты):
+     bbox на полкарты — заменяем маленьким боксом вокруг центра региона */
+  var mw = 7200;
+  try { mw = MAPW; } catch (e) {}
+  if (bb[2] - bb[0] > mw * 0.4 || bb[3] - bb[1] > mw * 0.4)
+    return [r[R_CX] - 55, r[R_CY] - 38, r[R_CX] + 55, r[R_CY] + 38];
+  /* регион с далёким островом (Чили и о. Пасхи): bbox уезжает от центра */
+  var bw = bb[2] - bb[0], bh = bb[3] - bb[1];
+  var x0 = bb[0], x1 = bb[2], y0 = bb[1], y1 = bb[3];
+  if (Math.abs((x0 + x1) / 2 - r[R_CX]) > bw * 0.34) {
+    x0 = Math.max(x0, r[R_CX] - bw * 0.30); x1 = Math.min(x1, r[R_CX] + bw * 0.30);
+  }
+  if (Math.abs((y0 + y1) / 2 - r[R_CY]) > bh * 0.34) {
+    y0 = Math.max(y0, r[R_CY] - bh * 0.30); y1 = Math.min(y1, r[R_CY] + bh * 0.30);
+  }
+  return [x0, y0, x1, y1];
+}
+function computeClusters() {
+  if (typeof REGIONS === 'undefined' || typeof R === 'undefined' ||
+      typeof C === 'undefined' || !REGIONS.length || R.length !== REGIONS.length)
+    return [];
+  var h = 2166136261, i;
+  for (i = 0; i < R.length; i++) { h ^= (R[i].owner + 1) * 2654435761; h = Math.imul(h, 16777619); }
+  for (i = 0; i < C.length; i++) if (C[i] && C[i].alive === false) { h ^= i + 7; h = Math.imul(h, 16777619); }
+  var mode = 'world';
+  try { mode = mapMode; } catch (e) {}
+  var key = mode + '|' + REGIONS.length + '|' + (h >>> 0);
+  if (clusterCache.key === key) return clusterCache.list;
+
+  var dist = mode === 'world' ? 150 : mode === 'trojan' ? 90 : 60;
+  var margin = mode === 'world' ? 26 : mode === 'trojan' ? 14 : 9;
+  var parent = new Int32Array(REGIONS.length);
+  for (i = 0; i < parent.length; i++) parent[i] = i;
+  function find(a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; }
+  /* соседние регионы одного владельца: bbox касаются/перекрываются.
+     Эксклавы и заморские территории (Калининград, Гвиана, Аляска) остаются
+     отдельными кластерами и получают свою подпись владельца при зуме туда.
+     Пар одного владельца немного, кэш — по хэшу владения. */
+  var boxes = new Array(REGIONS.length);
+  for (i = 0; i < REGIONS.length; i++) boxes[i] = regionBox(i);
+  /* v3.4 perf: пространственная сетка вместо O(n^2) по всем парам регионов */
+  var cell = Math.max(dist, 120), grid = new Map();
+  for (i = 0; i < REGIONS.length; i++) {
+    var gk = Math.floor(REGIONS[i][R_CX] / cell) + ':' + Math.floor(REGIONS[i][R_CY] / cell);
+    var arr = grid.get(gk); if (!arr) { arr = []; grid.set(gk, arr); } arr.push(i);
+  }
+  for (i = 0; i < REGIONS.length; i++) {
+    var o = R[i].owner, c = C[o];
+    if (!c || c.alive === false || c.code === 'NEU') continue;
+    var bi = boxes[i], ri = REGIONS[i];
+    var gx = Math.floor(ri[R_CX] / cell), gy = Math.floor(ri[R_CY] / cell);
+    var candJ = [];
+    for (var ddx = -2; ddx <= 2; ddx++) for (var ddy = -2; ddy <= 2; ddy++) {
+      var cellArr = grid.get((gx + ddx) + ':' + (gy + ddy));
+      if (cellArr) for (var q = 0; q < cellArr.length; q++) if (cellArr[q] > i) candJ.push(cellArr[q]);
+    }
+    for (var jj = 0; jj < candJ.length; jj++) {
+      var j = candJ[jj];
+      if (R[j].owner !== o) continue;
+      var bj = boxes[j];
+      var touch = bi[0] - margin < bj[2] && bj[0] - margin < bi[2] &&
+                  bi[1] - margin < bj[3] && bj[1] - margin < bi[3];
+      if (!touch) {
+        var rj = REGIONS[j];
+        var dx = ri[R_CX] - rj[R_CX], dy = ri[R_CY] - rj[R_CY];
+        if (dx * dx + dy * dy >= dist * dist) continue;
+      }
+      var ra = find(i), rb = find(j);
+      if (ra !== rb) parent[ra] = rb;
+    }
+  }
+  var byRoot = new Map();
+  for (i = 0; i < REGIONS.length; i++) {
+    var ow = R[i].owner, cc = C[ow];
+    if (!cc || cc.alive === false || cc.code === 'NEU') continue;
+    var root = find(i);
+    var cl = byRoot.get(root);
+    if (!cl) {
+      cl = {owner: ow, regions: 0, x0: 1e18, y0: 1e18, x1: -1e18, y1: -1e18,
+            area: 0, pop: 0, wx: 0, wy: 0, wsum: 0};
+      byRoot.set(root, cl);
+    }
+    var bb = regionBox(i), reg = REGIONS[i];
+    var bw = Math.max(4, bb[2] - bb[0]), bh = Math.max(4, bb[3] - bb[1]);
+    cl.regions++;
+    if (bb[0] < cl.x0) cl.x0 = bb[0];
+    if (bb[1] < cl.y0) cl.y0 = bb[1];
+    if (bb[2] > cl.x1) cl.x1 = bb[2];
+    if (bb[3] > cl.y1) cl.y1 = bb[3];
+    cl.area += bw * bh;
+    cl.pop += reg[R_POP] || 0;
+    /* вес центра региона ограничен: Сибирь/Аляска не утаскивают подпись */
+    var wgt = Math.min(Math.sqrt(bw * bh), dist * 0.85) + Math.min(30, (reg[R_POP] || 0) / 400);
+    cl.wx += reg[R_CX] * wgt; cl.wy += reg[R_CY] * wgt; cl.wsum += wgt;
+  }
+  var list = [];
+  byRoot.forEach(function (cl) {
+    cl.cx = cl.wsum ? cl.wx / cl.wsum : (cl.x0 + cl.x1) / 2;
+    cl.cy = cl.wsum ? cl.wy / cl.wsum : (cl.y0 + cl.y1) / 2;
+    list.push(cl);
+  });
+  clusterCache = {key: key, list: list};
+  return list;
+}
+
+/* ---------- 3) здания города ---------- */
+var GLYPH = {
+  factory: '🏭', airfield: '🛫', port: '⚓', fortress: '🏰', fort: '🧱',
+  station: '🚉', market: '🏪', warehouse: '🏬', university: '🎓',
+  temple: '🏛️', agora: '🏺', oracle: '🔮', gymnasium: '🤼',
+  shipyard: '⛵', labyrinth: '🌀', company: '🏢', wonder: '✨', constr: '🏗️'
+};
+var ORDER = ['factory', 'airfield', 'port', 'fortress', 'fort', 'station',
+  'temple', 'agora', 'oracle', 'shipyard', 'gymnasium', 'labyrinth',
+  'market', 'university', 'warehouse', 'company', 'wonder', 'constr'];
+var TROJAN_OK = {temple: 1, agora: 1, oracle: 1, gymnasium: 1, shipyard: 1,
+  labyrinth: 1, port: 1, fort: 1, fortress: 1, constr: 1};
+/* важность для среднего зума: только главное, остальное — вблизи */
+var MEDIUM_OK = {factory: 1, airfield: 1, port: 1, fortress: 1, temple: 1,
+  agora: 1, oracle: 1, shipyard: 1, wonder: 1};
+var portSetCache = null;
+function cityBuildings(i, close) {
+  var out = [], st = (typeof S !== 'undefined') ? S[i] : null;
+  if (!st) return out;
+  var tro = isTrojan();
+  function add(id, lvl, note) {
+    if (tro && !TROJAN_OK[id]) return;
+    if (!close && !MEDIUM_OK[id]) return;
+    out.push({id: id, lvl: lvl || 0, note: note || ''});
+  }
+  var b = st.build || {};
+  if (b.factory > 0) add('factory', b.factory);
+  var w3c = null;
+  try { if (typeof W3 !== 'undefined' && W3 && W3.cities) w3c = W3.cities[i]; } catch (e) {}
+  if (w3c && w3c.airfield > 0) add('airfield', w3c.airfield);
+  var portCity = false;
+  try {
+    /* W_PORTS — массив, isPort делает includes() на каждый город */
+    if (!tro && typeof W_PORTS !== 'undefined' && Array.isArray(W_PORTS) &&
+        typeof mapMode !== 'undefined' && mapMode === 'world') {
+      if (!portSetCache || portSetCache.n !== SETTLEMENTS.length)
+        portSetCache = {n: SETTLEMENTS.length, set: new Set(W_PORTS)};
+      portCity = portSetCache.set.has(i);
+    } else if (typeof isPort === 'function') portCity = isPort(i);
+  } catch (e) {}
+  if (b.port > 0) add('port', b.port);
+  else if (portCity) add('port', 0, L('naturalPort'));
+  if (b.fortress > 0) add('fortress', b.fortress);
+  else if (st.fort > 0 && (close || st.fort >= 2)) add('fort', st.fort);
+  if (w3c && w3c.station > 0 && (close || w3c.station >= 2)) add('station', w3c.station);
+  var myth = null;
+  try {
+    if (typeof W3 !== 'undefined' && W3 && W3.myth && W3.myth.cities) myth = W3.myth.cities[i];
+  } catch (e) {}
+  if (myth) {
+    ['temple', 'agora', 'oracle', 'shipyard', 'gymnasium', 'labyrinth'].forEach(function (id) {
+      if (myth[id] > 0) add(id, myth[id]);
+    });
+  }
+  if (b.market > 0) add('market', b.market);
+  if (b.university > 0) add('university', b.university);
+  if (b.warehouse > 0) add('warehouse', b.warehouse);
+  if (w3c && w3c.company) add('company', 0);
+  if (w3c && w3c.wonder) add('wonder', 0);
+  if (st.constr && st.constr.kind) {
+    var kind = st.constr.kind;
+    if (!tro || TROJAN_OK[kind]) out.push({id: 'constr', lvl: 0, note: L('building')});
+  }
+  out.sort(function (a, c) { return ORDER.indexOf(a.id) - ORDER.indexOf(c.id); });
+  return out;
+}
+function legend() {
+  var tro = isTrojan();
+  return ORDER.filter(function (id) { return !tro || TROJAN_OK[id]; })
+    .map(function (id) { return {id: id, icon: GLYPH[id], name: L('b_' + id)}; });
+}
+function legendHtml() {
+  var rows = legend().map(function (e) {
+    return '<div style="display:flex;gap:8px;padding:3px 0;border-bottom:1px dashed #26344c">' +
+      '<span style="width:26px;text-align:center">' + e.icon + '</span><span>' + e.name + '</span></div>';
+  }).join('');
+  return '<p class="small">' + L('legendHow') + '</p>' + rows;
+}
+
+/* ---------- оверлей: перерисовка только по виду/состоянию, не по кадру ---------- */
+var snap = null;           /* снимок вида при последней отрисовке */
+var chipBoxes = [];        /* экранные боксы чипов для тултипа */
+var redrawRaf = 0;
+function scheduleRedraw() {
+  if (redrawRaf || !canvas) return;
+  redrawRaf = requestAnimationFrame(function () { redrawRaf = 0; redraw(); });
+}
+function followTransform() {
+  if (!canvas || !snap) return;
+  try {
+    var scale = mapScale(), k = scale / snap.scale;
+    var tx = scale * (snap.x - view.x), ty = scale * (snap.y - view.y);
+    canvas.style.transform = 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) +
+      'px) scale(' + k.toFixed(4) + ')';
+  } catch (e) {}
+}
+function boxClash(boxes, x, y, w, h, pad) {
+  for (var i = 0; i < boxes.length; i++) {
+    var b = boxes[i];
+    if (x < b.x + b.w + pad && x + w + pad > b.x && y < b.y + b.h + pad && y + h + pad > b.y)
+      return true;
+  }
+  return false;
+}
+function redraw() {
+  if (!canvas || !ctx) return;
+  var t0 = now();
+  var rect;
+  try { rect = wrapRect(); } catch (e) { rect = {width: wrap.clientWidth || 390, height: wrap.clientHeight || 460}; }
+  var dpr = Math.min(perfModeOn() ? 1.5 : 2, window.devicePixelRatio || 1);
+  var cw = Math.round(rect.width * dpr), ch = Math.round(rect.height * dpr);
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  canvas.style.transform = '';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  chipBoxes = [];
+  perf.lastLabels = 0; perf.lastChips = 0;
+  try {
+    if (typeof view !== 'undefined' && typeof SETTLEMENTS !== 'undefined') {
+      var scale = mapScale();
+      snap = {x: view.x, y: view.y, scale: scale};
+      var placed = [];
+      /* подписи городов уже посчитаны игрой — не налезаем на них */
+      var cityBoxes = [];
+      try { if (typeof lastLabelBoxes !== 'undefined' && lastLabelBoxes) cityBoxes = lastLabelBoxes; } catch (e) {}
+      if (cfg.labels) drawCountryLabels(rect, scale, placed, cityBoxes);
+      if (cfg.buildings) drawBuildings(rect, scale, placed, cityBoxes);
+    }
+  } catch (e) { /* оверлей никогда не должен ломать игру */ }
+  perf.redraws++;
+  perf.lastRedrawMs = +(now() - t0).toFixed(2);
+  perf.avgRedrawMs = +(perf.avgRedrawMs + (perf.lastRedrawMs - perf.avgRedrawMs) / Math.min(perf.redraws, 50)).toFixed(2);
+}
+function drawCountryLabels(rect, scale, placed, cityBoxes) {
+  var clusters = computeClusters();
+  if (!clusters.length) return;
+  var me = -1;
+  try { me = player(); } catch (e) {}
+  var cand = [];
+  for (var i = 0; i < clusters.length; i++) {
+    var cl = clusters[i];
+    var sw = (cl.x1 - cl.x0) * scale, sh = (cl.y1 - cl.y0) * scale;
+    var ax = (cl.cx - view.x) * scale, ay = (cl.cy - view.y) * scale;
+    if (ax + sw / 2 < -60 || ax - sw / 2 > rect.width + 60 ||
+        ay + sh / 2 < -40 || ay - sh / 2 > rect.height + 40) continue;
+    cand.push({cl: cl, sw: sw, sh: sh, ax: ax, ay: ay,
+      prio: Math.min(sw, rect.width * 1.6) * Math.min(sh, rect.height) +
+            (cl.owner === me ? 1e7 : 0)});
+  }
+  cand.sort(function (a, b) { return b.prio - a.prio; });
+  var cap = perfModeOn() ? 42 : 72, drawn = 0;
+  var drawnAnchors = []; /* владелец -> якоря уже нарисованных подписей */
+  ctx.save();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  try { ctx.letterSpacing = '0.6px'; } catch (e) {}
+  for (var n = 0; n < cand.length && drawn < cap; n++) {
+    var cd = cand[n], cl2 = cd.cl;
+    var name = countryName(cl2.owner);
+    if (!name) continue;
+    var text = name.toUpperCase();
+    /* ярус зума — по фактической ширине территории на экране:
+       крупная страна подписана уже на мировом виде, мелкая — только вблизи.
+       Диагональные страны (Норвегия, Чили) не получают фору от bbox. */
+    var swFit = Math.min(cd.sw, Math.max(34, 2.5 * Math.sqrt(cl2.area) * scale));
+    var fitFont = swFit / (text.length * 0.60);
+    if (cd.sh < 18) continue;
+    if (fitFont < 10.2 &&
+        !(fitFont >= 7.4 && cd.sw >= 40 && cd.sh >= 20) &&
+        !(fitFont >= 8.6 && cd.sw >= 34 && cd.sh >= 18)) continue;
+    /* вторая подпись того же владельца — только для далёкого куска
+       (захваченная земля/эксклав), а не Аляска рядом с США на мировом виде */
+    var dup = false;
+    for (var di = 0; di < drawnAnchors.length; di++) {
+      var da = drawnAnchors[di];
+      if (da.owner === cl2.owner &&
+          Math.hypot(da.x - cd.ax, da.y - cd.ay) < 230) { dup = true; break; }
+    }
+    if (dup) continue;
+    var font = clamp(fitFont*0.82, 10, 17);
+    if (cd.sh < 56) font = Math.min(font, Math.max(11.5, cd.sh * 0.45));
+    ctx.font = '600 ' + font.toFixed(1) + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+    var tw = ctx.measureText(text).width;
+    if (tw > cd.sw * (font <= 11.5 ? 1.55 : 1.18) && cl2.owner !== me) continue;
+    /* якорь вне экрана, а территория в кадре (зум внутрь России/США) —
+       подпись у видимой части, а не за краем */
+    var x = cd.ax, y = cd.ay;
+    if (cd.sw > rect.width * 0.75) x = clamp(x, tw / 2 + 8, rect.width - tw / 2 - 8);
+    if (cd.sh > rect.height * 0.75) y = clamp(y, font, rect.height - font);
+    if (x < -tw / 2 || x > rect.width + tw / 2 || y < -font || y > rect.height + font) continue;
+    var offsets = [0, -font * 0.95, font * 0.95, -font * 1.9, font * 1.9], ok = false;
+    for (var attempt = 0; attempt < 2 && !ok; attempt++) {
+     if (attempt === 1) { /* тесно — тот же текст мельче, а не пропадать */
+       font = Math.max(10.5, font * 0.82);
+       ctx.font = '600 ' + font.toFixed(1) + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+       tw = ctx.measureText(text).width;
+     }
+    for (var oi = 0; oi < offsets.length; oi++) {
+      var yy = y + offsets[oi];
+      var box = {x: x - tw / 2, y: yy - font * 0.62, w: tw, h: font * 1.24};
+      if (boxClash(placed, box.x, box.y, box.w, box.h, 7)) continue;
+      if (font < 16 && boxClash(cityBoxes, box.x, box.y, box.w, box.h, 2)) continue;
+      placed.push(box);
+      ctx.lineWidth = Math.max(2.4, font * 0.20);
+      ctx.strokeStyle = 'rgba(8,14,24,.55)';
+      ctx.lineJoin = 'round';
+      ctx.strokeText(text, x, yy);
+      ctx.fillStyle = cl2.owner === me ? 'rgba(255,233,168,.95)' : 'rgba(242,247,255,.86)';
+      ctx.fillText(text, x, yy);
+      drawn++; ok = true;
+      drawnAnchors.push({owner: cl2.owner, x: x, y: yy});
+      break;
+    }
+    }
+  }
+  ctx.restore();
+  perf.lastLabels = drawn;
+}
+function zoomThresholds() {
+  var mode = 'world';
+  try { mode = mapMode; } catch (e) {}
+  if (mode === 'trojan') return {medium: 0.42, close: 0.95};
+  if (mode === 'europe') return {medium: 0.85, close: 1.9};
+  return {medium: 0.48, close: 1.1};
+}
+function drawBuildings(rect, scale, placed, cityBoxes) {
+  var th = zoomThresholds();
+  if (scale < th.medium) return;
+  var close = scale >= th.close;
+  var me = -1, sel = -1;
+  try { me = player(); } catch (e) {}
+  try { sel = selSettle; } catch (e) {}
+  var cand = [];
+  for (var i = 0; i < SETTLEMENTS.length; i++) {
+    var s = SETTLEMENTS[i], type = s[S_TYPE];
+    if (i !== sel && type === 0 && scale < th.close * 1.9) continue;
+    if (i !== sel && !close && type < 2) continue;
+    var x = (s[S_X] - view.x) * scale, y = (s[S_Y] - view.y) * scale;
+    if (x < -50 || x > rect.width + 50 || y < -40 || y > rect.height + 40) continue;
+    var list = cityBuildings(i, close || i === sel);
+    if (!list.length) continue;
+    var st = S[i];
+    cand.push({i: i, x: x, y: y, type: type, list: list,
+      prio: (i === sel ? 1e9 : 0) + type * 1e6 + list.length * 1e4 +
+            (st && st.owner === me ? 5e3 : 0) + Math.log10(s[S_POP] + 10) * 100});
+  }
+  cand.sort(function (a, b) { return b.prio - a.prio; });
+  var cap = perfModeOn() ? 80 : 130, drawn = 0;
+  ctx.save();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (var n = 0; n < cand.length && drawn < cap; n++) {
+    var cd = cand[n];
+    var shown = cd.list.slice(0, 4);
+    var extra = cd.list.length - shown.length;
+    var gw = 13.5, w = shown.length * gw + (extra > 0 ? 15 : 0) + 7, h = 16;
+    /* под точкой города; если тесно — над ней или справа */
+    var spots = [
+      {x: cd.x - w / 2, y: cd.y + 7},
+      {x: cd.x - w / 2, y: cd.y - 7 - h},
+      {x: cd.x + 8, y: cd.y - h / 2},
+      {x: cd.x - 8 - w, y: cd.y - h / 2}
+    ];
+    var placedChip = null;
+    for (var si = 0; si < spots.length; si++) {
+      var sp = spots[si];
+      if (sp.x < 2 || sp.y < 2 || sp.x + w > rect.width - 2 || sp.y + h > rect.height - 2) continue;
+      if (cd.i !== sel && boxClash(placed, sp.x, sp.y, w, h, 2)) continue;
+      if (cd.i !== sel && boxClash(cityBoxes, sp.x, sp.y, w, h, 1)) continue;
+      placedChip = sp; break;
+    }
+    if (!placedChip) continue;
+    var box = {x: placedChip.x, y: placedChip.y, w: w, h: h};
+    placed.push(box);
+    chipBoxes.push({x: box.x, y: box.y, w: w, h: h, city: cd.i, list: cd.list});
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(box.x, box.y, w, h, 8);
+    else ctx.rect(box.x, box.y, w, h);
+    ctx.fillStyle = 'rgba(10,16,26,.62)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(184,134,11,.45)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.font = '11px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+    ctx.fillStyle = '#fff';
+    for (var gi = 0; gi < shown.length; gi++) {
+      var gx = box.x + 3.5 + gw * gi + gw / 2;
+      ctx.fillText(GLYPH[shown[gi].id] || '•', gx, box.y + h / 2 + 0.5);
+      if (shown[gi].lvl > 1) {
+        ctx.font = '700 7.5px system-ui,sans-serif';
+        ctx.fillStyle = '#ffd76a';
+        ctx.fillText(String(shown[gi].lvl), gx + 5.5, box.y + h - 3.5);
+        ctx.font = '11px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+        ctx.fillStyle = '#fff';
+      }
+    }
+    if (extra > 0) {
+      ctx.font = '700 9px system-ui,sans-serif';
+      ctx.fillStyle = '#dbe4f0';
+      ctx.fillText('+' + extra, box.x + w - 10, box.y + h / 2 + 0.5);
+    }
+    drawn++;
+  }
+  ctx.restore();
+  perf.lastChips = drawn;
+}
+
+/* ---------- тултип зданий ---------- */
+var tipTimer = 0;
+function hideTip() { if (tip) tip.style.display = 'none'; clearTimeout(tipTimer); }
+function chipAt(clientX, clientY) {
+  if (!wrap || gesturing) return null;
+  var r = wrap.getBoundingClientRect();
+  var x = clientX - r.left, y = clientY - r.top;
+  for (var i = chipBoxes.length - 1; i >= 0; i--) {
+    var b = chipBoxes[i];
+    if (x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3) return b;
+  }
+  return null;
+}
+function showTip(box) {
+  if (!tip || !box) return;
+  var lines = box.list.map(function (e) {
+    return GLYPH[e.id] + ' ' + L('b_' + e.id) +
+      (e.lvl > 0 ? ' · ' + L('level') + ' ' + e.lvl : '') +
+      (e.note && e.id !== 'constr' ? ' (' + e.note + ')' : '');
+  }).join('<br>');
+  tip.innerHTML = '<b>' + cityName(box.city) + '</b><br>' + lines;
+  tip.style.display = 'block';
+  var r = wrap.getBoundingClientRect();
+  tip.style.left = clamp(box.x, 4, Math.max(4, r.width - 238)) + 'px';
+  tip.style.top = (box.y > r.height - 110 ? Math.max(4, box.y - 96) : box.y + box.h + 5) + 'px';
+}
+function onTipMove(e) {
+  if (e.pointerType && e.pointerType !== 'mouse') return;
+  var b = chipAt(e.clientX, e.clientY);
+  if (b) showTip(b); else hideTip();
+}
+function onTipTap(e) {
+  if (e.pointerType === 'mouse') return;
+  var b = chipAt(e.clientX, e.clientY);
+  if (!b) return;
+  /* тап по чипу не блокируем: город выберется как обычно, тултип — подсказка */
+  showTip(b);
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(hideTip, 2200);
+}
+
+/* ---------- хуки состояния/языка/размера ---------- */
+function installStateHooks() {
+  wrapFn('paintMap', function (orig) {
+    return function () {
+      var r = orig.apply(this, arguments);
+      scheduleRedraw(); /* владельцы/здания могли измениться */
+      return r;
+    };
+  });
+  wrapFn('buildMap', function (orig) {
+    return function () {
+      var r = orig.apply(this, arguments);
+      clusterCache.key = ''; snap = null;
+      scheduleRedraw();
+      return r;
+    };
+  });
+  var prevSetLang = window.setLangUI;
+  if (typeof prevSetLang === 'function' && !prevSetLang._mf34) {
+    var wrapped = function () {
+      var r = prevSetLang.apply(this, arguments);
+      scheduleRedraw();
+      return r;
+    };
+    wrapped._mf34 = true;
+    window.setLangUI = wrapped;
+    try { eval('setLangUI = window.setLangUI'); } catch (e) {} /* eslint-disable-line no-eval */
+  }
+  window.addEventListener('mf:langchange', scheduleRedraw);
+  window.addEventListener('resize', scheduleRedraw);
+  window.addEventListener('orientationchange', function () { setTimeout(scheduleRedraw, 80); });
+}
+
+/* ---------- публичный API и бенчмарк ---------- */
+window.MF34 = {
+  version: '3.4-map-A',
+  config: cfg,
+  legend: legend,
+  legendHtml: legendHtml,
+  openLegend: function () {
+    try {
+      if (typeof showPanel === 'function') { showPanel(L('legendTitle'), legendHtml()); return true; }
+    } catch (e) {}
+    return false;
+  },
+  redraw: redraw,
+  countryName: countryName,
+  cityBuildings: cityBuildings,
+  setEnabled: function (what, on) {
+    if (!(what in cfg)) return false;
+    cfg[what] = !!on;
+    try { localStorage.setItem('mf34_' + what, on ? '1' : '0'); } catch (e) {}
+    if (what !== 'perf') scheduleRedraw();
+    return true;
+  }
+};
+window.__v34Perf = {
+  counters: perf,
+  snapshot: function () {
+    var out = {};
+    for (var k in perf) if (typeof perf[k] !== 'function') out[k] = perf[k];
+    out.gesturing = gesturing;
+    out.clusters = clusterCache.list.length;
+    return out;
+  },
+  reset: function () {
+    for (var k in perf) if (typeof perf[k] === 'number') perf[k] = 0;
+  },
+  flush: function () { if (perf._flushPanel) perf._flushPanel(); endGesture(); redraw(); },
+  redraw: redraw
+};
+
+/* ---------- старт ---------- */
+function init() {
+  if (!injectDom()) return;
+  installPerf();
+  installButtons();
+  installStateHooks();
+  scheduleRedraw();
+  /* карта могла построиться до нас / язык примениться позже */
+  setTimeout(scheduleRedraw, 350);
+  setTimeout(scheduleRedraw, 1200);
+}
+if (document.readyState === 'loading')
+  document.addEventListener('DOMContentLoaded', init);
+else init();
 })();
 
 </script>
