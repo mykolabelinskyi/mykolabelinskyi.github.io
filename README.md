@@ -1,1 +1,0 @@
-# mykolabelinskyi.github.io
